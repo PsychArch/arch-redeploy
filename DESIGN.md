@@ -109,7 +109,7 @@ the target without consulting the source filesystem:
 - disk path, size, serial, WWN, sector sizes, partition-table ID, and canonical
   partition-table hash;
 - firmware mode and source boot arrangement;
-- administrator name, authorized keys or password hash, and SSH port;
+- administrator name, authorized keys or password hash, and recovery SSH port;
 - hostname, timezone, IPv4 and IPv6 modes, addresses, routes, interface MAC
   addresses, and DNS servers; and
 - selected Alpine and Arch mirrors, payload mode, package lock, artifact sizes,
@@ -279,10 +279,10 @@ command ran. Uncertain owned work is repeated; unknown work is not adopted.
 ## Target configuration and cleanup
 
 The target configuration creates or updates the selected administrator, carries
-over SSH authentication and port, writes hostname and timezone, creates
-systemd-networkd configuration, enables `systemd-networkd`, `systemd-resolved`,
-and `sshd`, writes a UUID-based `fstab`, builds the Arch initramfs, and installs
-the final GRUB bootloader.
+over SSH authentication, sets SSH to port 22, and writes hostname and timezone.
+It configures and enables `systemd-networkd`, enables `systemd-resolved` and
+`sshd`, writes a UUID-based `fstab`, builds the Arch initramfs, and installs the
+final GRUB bootloader.
 
 Before reboot, recovery checks the Arch release marker, kernel, initramfs, SSH
 configuration, enabled services, and GRUB configuration. It also installs a

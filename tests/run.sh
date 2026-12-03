@@ -213,10 +213,11 @@ test_admin_detection_preserves_doas_user() (
             *) return 2 ;;
         esac
     }
+    sshd() { printf 'Port 58462\n'; }
     admin=$(DOAS_USER=alpine SUDO_USER='' ra_detect_admin) || return 1
     jq -e '
       .user == "alpine" and
-      .port == 22 and
+      .port == 58462 and
       (.authorized_keys | startswith("ssh-ed25519 "))
     ' <<<"$admin" >/dev/null
 )
@@ -239,7 +240,7 @@ test_mixed_address_capture_is_order_independent() (
     ip() {
         case "$*" in
             '-d -j link show dev eth0')
-                printf '%s\n' '[{"ifname":"eth0"}]'
+                printf '%s\n' '[{"ifname":"eth0","mtu":1450}]'
                 ;;
             '-j -4 address show dev eth0 scope global')
                 printf '%s\n' "$address_fixture"
@@ -268,7 +269,8 @@ test_mixed_address_capture_is_order_independent() (
       .extra_addresses == ["192.0.2.99/32"] and
       .interface == "eth0" and
       .mac == "52:54:00:12:34:56" and
-      .gateway == "192.0.2.1"
+      .gateway == "192.0.2.1" and
+      .mtu == 1450
     ' <<<"$first" >/dev/null
 )
 assert "mixed DHCP and static addresses are classified independently of order" \
@@ -294,7 +296,7 @@ test_unusable_ipv6_does_not_block_usable_ipv4() (
     ip() {
         case "$*" in
             '-d -j link show dev eth0')
-                printf '%s\n' '[{"ifname":"eth0"}]'
+                printf '%s\n' '[{"ifname":"eth0","mtu":1500}]'
                 ;;
             '-j -4 address show dev eth0 scope global')
                 printf '%s\n' '[{"addr_info":[{
@@ -859,6 +861,49 @@ test_recovery_no_cancel_path_succeeds() (
 assert "normal recovery continues when no cancellation was requested" \
     test_recovery_no_cancel_path_succeeds
 
+test_recovery_console_cancel() (
+    local library="$TEST_ROOT/recovery-countdown.sh"
+    local CANCEL_REQUEST="$TEST_ROOT/recovery-console-cancel"
+    # shellcheck disable=SC2034 # The sourced countdown reads this setting.
+    local ABORT_COUNTDOWN_SECONDS=2
+    sed -n '/^prewipe_abort_window() {$/,/^}$/p' "$PROJECT_ROOT/installer/install.sh" >"$library"
+    # shellcheck disable=SC1090 # Exercise the production countdown without the installer entrypoint.
+    source "$library"
+    # shellcheck disable=SC2317,SC2329 # The sourced countdown invokes this mock.
+    honor_cancellation() {
+        [[ ! -e $CANCEL_REQUEST ]] || exit 0
+    }
+    prewipe_abort_window >/dev/null <<<'cancel'
+    return 1
+)
+assert "typing cancel stops the recovery countdown" test_recovery_console_cancel
+
+test_recovery_applies_mtu_before_configuring_addresses() (
+    local library="$TEST_ROOT/recovery-network.sh"
+    local CONFIG="$TEST_ROOT/recovery-network.json" calls="$TEST_ROOT/recovery-ip-calls"
+    local expected
+    sed -n '/^configure_live_family() {$/,/^}$/p' "$PROJECT_ROOT/installer/install.sh" >"$library"
+    # shellcheck disable=SC1090 # Exercise the production network function with mocked ip.
+    source "$library"
+    printf '%s\n' '{
+      "network":{"ipv4":{"mode":"static","mac":"52:54:00:12:34:56","mtu":1450,
+        "address":"192.0.2.2/24","gateway":"192.0.2.1"}}
+    }' >"$CONFIG"
+    # shellcheck disable=SC2317,SC2329 # The sourced network function invokes this mock.
+    find_interface_by_mac() { printf '%s\n' eth0; }
+    # shellcheck disable=SC2317,SC2329 # The sourced network function invokes this mock.
+    ip() { printf '%s\n' "$*" >>"$calls"; }
+    configure_live_family ipv4 || return 1
+    expected=$(printf '%s\n' \
+        'link set dev eth0 mtu 1450' \
+        'link set eth0 up' \
+        'address replace 192.0.2.2/24 dev eth0' \
+        'route replace default via 192.0.2.1 dev eth0 onlink')
+    [[ $(cat "$calls") == "$expected" ]]
+)
+assert "recovery sets the captured MTU before restoring IP connectivity" \
+    test_recovery_applies_mtu_before_configuring_addresses
+
 test_recovery_find_target_disk_uses_unique_sysfs_serial() (
     local library="$TEST_ROOT/recovery-find-disk-functions.sh"
     local config="$TEST_ROOT/recovery-find-disk-config.json"
@@ -1338,8 +1383,8 @@ mkdir -p "$target_root/etc/systemd/network"
 network_config="$TEST_ROOT/network.json"
 printf '%s\n' '{
   "network": {
-    "ipv4": {"mode":"dhcp","mac":"52:54:00:12:34:56","address":"","gateway":"","extra_addresses":["192.0.2.99/32"]},
-    "ipv6": {"mode":"static","mac":"52:54:00:12:34:56","address":"2001:db8::2/64","gateway":"2001:db8::1","extra_addresses":["2001:db8::3/64"]},
+    "ipv4": {"mode":"dhcp","mac":"52:54:00:12:34:56","mtu":1450,"address":"","gateway":"","extra_addresses":["192.0.2.99/32"]},
+    "ipv6": {"mode":"static","mac":"52:54:00:12:34:56","mtu":1450,"address":"2001:db8::2/64","gateway":"2001:db8::1","extra_addresses":["2001:db8::3/64"]},
     "dns":["1.1.1.1","2606:4700:4700::1111"]
   }
 }' >"$network_config"
@@ -1349,6 +1394,8 @@ network_sha=$(ra_sha256 "$network_file")
 target_write_network "$target_root" "$network_config"
 assert_eq "network generation is idempotent" "$network_sha" "$(ra_sha256 "$network_file")"
 assert_eq "one networkd file is emitted per MAC" "1" "$(wc -l <<<"$network_file")"
+assert_eq "the captured MTU is emitted once in the Link section" "1450" \
+    "$(awk '/^\[/{link=($0=="[Link]")} link && /^MTUBytes=/{sub(/^MTUBytes=/,""); print}' "$network_file")"
 assert "IPv4 DHCP is preserved" grep -qx 'DHCP=ipv4' "$network_file"
 assert "static extra address is preserved with DHCP" grep -qx 'Address=192.0.2.99/32' "$network_file"
 assert "static IPv6 address is preserved" grep -qx 'Address=2001:db8::2/64' "$network_file"
@@ -1387,6 +1434,21 @@ assert_eq "separate IPv4 and IPv6 NICs get separate networkd files" "2" \
     "$(find "$separate_root/etc/systemd/network" -name '*-arch-redeploy.network' | wc -l | tr -d ' ')"
 assert "DHCPv6 is attached to the IPv6 MAC" grep -lq 'MACAddress=52:54:00:00:00:06' \
     "$(grep -l 'DHCP=ipv6' "$separate_root/etc/systemd/network"/*-arch-redeploy.network)"
+
+test_target_ssh_uses_port_22() (
+    local root="$TEST_ROOT/arch-ssh-target" config="$TEST_ROOT/arch-ssh-config.json"
+    target_chroot() { :; }
+    mkdir -p "$root/etc"
+    printf 'root:x:0:0:root:/root:/bin/bash\n' >"$root/etc/passwd"
+    printf '%s\n' '{
+      "identity":{"hostname":"arch-test","timezone":"UTC"},
+      "admin":{"user":"root","port":58462,"authorized_keys":"","password_hash":"!"},
+      "network":{"ipv4":{"mode":"none"},"ipv6":{"mode":"none"},"dns":[]}
+    }' >"$config"
+    target_configure "$root" "$config" || return 1
+    [[ $(sed -n 's/^Port //p' "$root/etc/ssh/sshd_config.d/10-arch-redeploy.conf") == 22 ]]
+)
+assert "Arch SSH uses port 22 with a nonstandard recovery port" test_target_ssh_uses_port_22
 
 test_bios_schedule_rejects_incapable_grub_without_mutation() (
     local mock_cfg="$TEST_ROOT/incapable-grub.cfg" original

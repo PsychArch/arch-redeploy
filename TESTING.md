@@ -120,7 +120,7 @@ grep -R 'SigLevel = Required' /etc/pacman.conf
 cat /var/lib/arch-redeploy/result.json
 ```
 
-Confirm preserved SSH access and port, hostname/timezone, IPv4/IPv6 routes,
+Confirm SSH access on port 22, hostname/timezone, IPv4/IPv6 routes,
 UUID-based `fstab`, expected BIOS/UEFI boot, serial-console output, and absence
 of a swapfile. After first-boot cleanup, confirm the recovery directory, its
 GRUB entry, temporary return hooks, and stale recovery firmware entries are

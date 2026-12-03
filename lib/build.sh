@@ -448,19 +448,22 @@ ra_configure_arch_build_root() {
     target_unmount_pseudo "$root"
 }
 
-ra_build_arch_payload() {
+ra_build_arch_payload() (
     local work=$1 alpine_root=$2 packages_json=$3 archive=$4
     local arch_root="$work/arch-root"
+    # pacstrap must create system directories with usable permissions.
+    umask 022
     mapfile -t packages < <(jq -r '.[]' <<<"$packages_json")
     mkdir -p "$arch_root" "$alpine_root/target"
     mount --bind "$arch_root" "$alpine_root/target" || return 1
     ra_info "building and validating the complete Arch root payload"
-    if ! ra_builder_chroot "$alpine_root" pacstrap /target "${packages[@]}"; then
+    # mkinitcpio's autodetect hook needs the chroot root to be a mountpoint.
+    if ! ra_builder_chroot "$alpine_root" pacstrap /target "${packages[@]}" ||
+        ! ra_configure_arch_build_root "$alpine_root/target"; then
         umount "$alpine_root/target" || true
         return 1
     fi
     umount "$alpine_root/target" || return 1
-    ra_configure_arch_build_root "$arch_root" || return 1
     gpgconf --homedir "$arch_root/etc/pacman.d/gnupg" --kill all 2>/dev/null || true
     find "$arch_root/etc/pacman.d/gnupg" -type s -delete 2>/dev/null || true
     rm -rf "${arch_root:?}/var/cache/pacman/pkg"/*
@@ -470,7 +473,7 @@ ra_build_arch_payload() {
     tar -I zstd -tf "$archive" ./etc/arch-release ./boot/vmlinuz-linux >/dev/null || return 1
     du -sb "$arch_root" | awk '{print $1}' >"$archive.unpacked-bytes" || return 1
     rm -rf "$arch_root"
-}
+)
 
 ra_install_installer_sources() {
     local root=$1
@@ -628,7 +631,7 @@ ra_build_installer() {
     initramfs="$work/initramfs.img"
     packages_json=$(ra_target_packages_json)
     # shellcheck disable=SC2016
-    ra_state_update '.payload = {mode:"undecided", packages:$packages}' \
+    ra_state_update '.payload = {mode:"undecided", packages:$packages, target_ssh_port:22}' \
         --argjson packages "$packages_json"
 
     ra_arm_build_cleanup "$work" "$alpine_root"

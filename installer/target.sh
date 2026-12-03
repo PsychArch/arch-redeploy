@@ -45,7 +45,7 @@ target_unmount_pseudo() {
 }
 
 target_write_network() {
-    local root=$1 config=$2 family mode mac address gateway file dns extra route
+    local root=$1 config=$2 family mode mac mtu address gateway file dns extra route
     local -A files=()
     local -A dhcp4=()
     local -A dhcp6=()
@@ -61,7 +61,12 @@ target_write_network() {
         if [[ -z ${files[$mac]:-} ]]; then
             file="$root/etc/systemd/network/$((10 + ${#files[@]}))-arch-redeploy.network"
             files[$mac]=$file
-            printf '[Match]\nMACAddress=%s\n\n[Network]\n' "$mac" >"$file" || return 1
+            mtu=$(jq -r ".network.$family.mtu // empty" "$config") || return 1
+            printf '[Match]\nMACAddress=%s\n' "$mac" >"$file" || return 1
+            if [[ -n $mtu ]]; then
+                printf '\n[Link]\nMTUBytes=%s\n' "$mtu" >>"$file" || return 1
+            fi
+            printf '\n[Network]\n' >>"$file" || return 1
         else
             file=${files[$mac]}
         fi
@@ -113,12 +118,11 @@ target_write_network() {
 }
 
 target_configure() {
-    local root=$1 config=$2 user port keys password_hash home
+    local root=$1 config=$2 user keys password_hash home
     local hostname timezone
     hostname=$(jq -r .identity.hostname "$config") || return 1
     timezone=$(jq -r .identity.timezone "$config") || return 1
     user=$(jq -r .admin.user "$config") || return 1
-    port=$(jq -r .admin.port "$config") || return 1
     keys=$(jq -r .admin.authorized_keys "$config") || return 1
     password_hash=$(jq -r .admin.password_hash "$config") || return 1
 
@@ -157,7 +161,7 @@ EOF
 
     install -d -m 0755 "$root/etc/ssh/sshd_config.d" || return 1
     cat >"$root/etc/ssh/sshd_config.d/10-arch-redeploy.conf" <<EOF
-Port $port
+Port 22
 PasswordAuthentication $([[ -n $keys ]] && echo no || echo yes)
 KbdInteractiveAuthentication no
 PermitRootLogin $([[ $user == root ]] && echo yes || echo prohibit-password)

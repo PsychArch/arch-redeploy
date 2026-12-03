@@ -212,7 +212,8 @@ Kernel:            $(ra_human_bytes "$kernel_size")
 Installer image:   $(ra_human_bytes "$initramfs_size")
 Offline payload:   $(ra_human_bytes "$payload_size")
 Admin user:        $(ra_state_get .admin.user)
-SSH port:          $(ra_state_get .admin.port)
+Recovery SSH port: $(ra_state_get .admin.port)
+Arch SSH port:     $(ra_state_get '.payload.target_ssh_port // .admin.port')
 Hostname/timezone: $(ra_state_get .identity.hostname) / $(ra_state_get .identity.timezone)
 Alpine mirror:     $(ra_state_get .mirrors.alpine)
 Arch mirrors:
@@ -228,6 +229,8 @@ review_and_arm() {
     ra_revalidate_preparation_inputs
     ra_revalidate_prepared_fingerprint
     ra_verify_artifacts
+    [[ $(ra_state_get '.payload.target_ssh_port // .admin.port') == 22 ]] ||
+        ra_die "this prepared payload uses a different Arch SSH port; cancel and prepare it again for port 22"
     ra_validate_disk_identity "$(jq -c .disk "$RA_STATE_FILE")" ||
         ra_die "the target disk changed; cancel before creating a new plan"
     show_status

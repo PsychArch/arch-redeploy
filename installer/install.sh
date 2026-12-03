@@ -70,20 +70,24 @@ honor_cancellation() {
 }
 
 prewipe_abort_window() {
-    local remaining reply=''
+    local deadline remaining previous=0 reply
     echo "All recovery checks passed. This is the final opportunity to return to the source system."
     echo "Type 'cancel' here or run 'arch-redeploy cancel' over SSH within $ABORT_COUNTDOWN_SECONDS seconds."
-    remaining=$ABORT_COUNTDOWN_SECONDS
-    while ((remaining > 0)); do
-        if read -r -t 0 reply && [[ ${reply,,} == cancel ]]; then
-            : >"$CANCEL_REQUEST"
-        fi
+    deadline=$((SECONDS + ABORT_COUNTDOWN_SECONDS))
+    while (( (remaining = deadline - SECONDS) > 0 )); do
         honor_cancellation
-        if ((remaining == 60 || remaining == 30 || remaining <= 10)); then
+        if ((remaining != previous && (remaining == 60 || remaining == 30 || remaining <= 10))); then
             printf 'Disk erasure begins in %d second(s).\n' "$remaining"
         fi
-        sleep 1
-        remaining=$((remaining - 1))
+        previous=$remaining
+        if read -r -t 1 reply; then
+            if [[ ${reply,,} == cancel ]]; then
+                : >"$CANCEL_REQUEST"
+            fi
+        elif (($? <= 128)); then
+            # EOF can return immediately, so wait before polling SSH cancellation again.
+            sleep 1
+        fi
     done
     honor_cancellation
 }
@@ -174,11 +178,15 @@ find_interface_by_mac() {
 }
 
 configure_live_family() {
-    local family=$1 mode mac iface address gateway extra ipv6_ready=false
+    local family=$1 mode mac iface mtu address gateway extra ipv6_ready=false
     mode=$(jq -r ".network.$family.mode" "$CONFIG")
     [[ $mode != none ]] || return 0
     mac=$(jq -r ".network.$family.mac" "$CONFIG")
     iface=$(find_interface_by_mac "$mac") || return 1
+    mtu=$(jq -r ".network.$family.mtu // empty" "$CONFIG") || return 1
+    if [[ -n $mtu ]]; then
+        ip link set dev "$iface" mtu "$mtu" || return 1
+    fi
     ip link set "$iface" up || return 1
     if [[ $mode == dhcp && $family == ipv4 ]]; then
         udhcpc -q -n -t 5 -T 4 -i "$iface" -s /usr/local/lib/arch-redeploy/udhcpc.script || return 1

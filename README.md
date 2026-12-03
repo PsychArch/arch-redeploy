@@ -136,9 +136,10 @@ can make that small destructive interval bootable without independent storage.
 ## The resulting Arch system
 
 The installer carries the selected administrator, SSH keys or password hash,
-SSH port, hostname, timezone, IPv4/IPv6 configuration, routes, and DNS settings
-into the new system. It installs official signed Arch packages, enables SSH and
-systemd-networkd, and creates a UUID-based `fstab`.
+hostname, timezone, IPv4/IPv6 configuration, link MTU, routes, and DNS settings
+into the new system. Arch listens for SSH on port 22. The installer uses official
+signed Arch packages, enables SSH and systemd-networkd, and creates a
+UUID-based `fstab`.
 
 The final Arch layout is fixed ext4:
 

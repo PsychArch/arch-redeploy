@@ -164,7 +164,7 @@ ra_detect_admin() {
     home=$(getent passwd "$user" | cut -d: -f6)
     if command -v sshd >/dev/null; then
         port=$(sshd -T 2>/dev/null |
-            awk '$1 == "port" {print $2; exit}' || true)
+            awk 'tolower($1) == "port" {print $2; exit}' || true)
     fi
     port=${port:-22}
     key_file="$home/.ssh/authorized_keys"
@@ -189,9 +189,9 @@ ra_review_admin() {
 
     user=$(ra_prompt_default "Target administrative user" "$user")
     [[ $user =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || ra_die "invalid administrative user name"
-    port=$(ra_prompt_default "SSH port" "$port")
+    port=$(ra_prompt_default "Recovery SSH port" "$port")
     if ! [[ $port =~ ^[0-9]+$ ]] || ((port < 1 || port > 65535)); then
-        ra_die "invalid SSH port"
+        ra_die "invalid recovery SSH port"
     fi
 
     if [[ -z $keys ]]; then
@@ -220,7 +220,7 @@ ra_default_route_json() {
 }
 
 ra_capture_network_family() {
-    local family=$1 route interface gateway mac family_config interface_kind
+    local family=$1 route interface gateway mac mtu family_config link interface_kind
     route=$(ra_default_route_json "$family" || true)
     if [[ -z $route ]]; then
         jq -n '{mode:"none"}'
@@ -272,14 +272,17 @@ ra_capture_network_family() {
         printf '%s\n' "$family_config"
         return
     fi
-    interface_kind=$(ip -d -j link show dev "$interface" |
-        jq -r '.[0].linkinfo.info_kind // empty' 2>/dev/null || true)
+    link=$(ip -d -j link show dev "$interface") ||
+        ra_die "could not inspect link settings on $interface"
+    interface_kind=$(jq -r '.[0].linkinfo.info_kind // empty' <<<"$link")
     [[ -z $interface_kind ]] ||
         ra_die "layered default-route interfaces are not supported yet: $interface ($interface_kind)"
+    mtu=$(jq -er '.[0].mtu | select(type == "number" and . > 0 and . == floor)' <<<"$link") ||
+        ra_die "could not determine the link MTU on $interface"
     mac=$(cat "/sys/class/net/$interface/address")
     jq -n --arg interface "$interface" --arg mac "$mac" --arg gateway "$gateway" \
-        --argjson family_config "$family_config" \
-        '$family_config + {interface:$interface, mac:$mac, gateway:$gateway}'
+        --argjson family_config "$family_config" --argjson mtu "$mtu" \
+        '$family_config + {interface:$interface, mac:$mac, gateway:$gateway, mtu:$mtu}'
 }
 
 ra_capture_network() {

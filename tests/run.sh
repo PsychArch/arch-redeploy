@@ -4,7 +4,7 @@ set -Eeuo pipefail
 
 PROJECT_ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 TEST_ROOT=$(mktemp -d)
-trap '[[ $TEST_ROOT == /tmp/* ]] && rm -rf "$TEST_ROOT"' EXIT
+trap 'rm -rf -- "${TEST_ROOT:?}"' EXIT
 
 export RA_PROJECT_ROOT=$PROJECT_ROOT
 export ARCH_REDEPLOY_STATE_DIR="$TEST_ROOT/state"
@@ -676,6 +676,25 @@ mkdir -p "$stale_build/alpine"
 printf 'partial\n' >"$stale_build/alpine/artifact"
 ra_cleanup_stale_builds
 assert "interrupted build workspaces are reclaimed before retry" test ! -e "$stale_build"
+
+test_workspace_guards() (
+    local work="$RA_STATE_DIR/tmp/build.guard"
+    mkdir -p "$work/arch-root/sys"
+    touch "$work/marker"
+    # shellcheck disable=SC2317,SC2329 # Invoked by the workspace guard.
+    findmnt() { return 1; }
+    if ra_remove_workspace "$work" 2>/dev/null; then return 1; fi
+    # shellcheck disable=SC2317,SC2329 # Simulated residual mount.
+    findmnt() { printf '{"filesystems":[{"target":"/"},{"target":"%s/arch-root/sys"}]}' "$work"; }
+    if ra_cleanup_stale_builds 2>/dev/null; then return 1; fi
+    ra_arm_build_cleanup "$work"
+    if ra_run_build_cleanup 2>/dev/null; then return 1; fi
+    ra_disarm_build_cleanup
+    [[ -f $work/marker ]] || return 1
+    unset -f findmnt
+    ra_cleanup_stale_builds && [[ ! -e $work ]]
+)
+assert "cleanup refuses residual mounts and inspection errors" test_workspace_guards
 
 test_build_cleanup_survives_function_scope() {
     local work="$RA_STATE_DIR/tmp/build.cleanup-scope" output status

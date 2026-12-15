@@ -35,7 +35,8 @@ source "$PROJECT_ROOT/lib/mirrors.sh"
 # shellcheck source=lib/build.sh
 source "$PROJECT_ROOT/lib/build.sh"
 
-rm -rf "$SMOKE_ROOT"
+[[ $(findmnt -no PROPAGATION /) == private ]] || ra_die 'smoke test requires a private mount namespace'
+ra_remove_unmounted_tree "$SMOKE_ROOT"
 mkdir -p "$RA_STATE_DIR"
 chmod 0700 "$RA_STATE_DIR"
 jq -n '
@@ -62,7 +63,7 @@ cleanup() {
         target_unmount_pseudo "$work/arch-root" 2>/dev/null || true
     fi
     ra_unmount_builder_root "$work/alpine"
-    rm -rf "$SMOKE_ROOT"
+    ra_remove_unmounted_tree "$SMOKE_ROOT"
 }
 trap cleanup EXIT
 

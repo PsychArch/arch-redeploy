@@ -13,3 +13,5 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y shellcheck jq zstd cpio gnupg
       - name: Run non-destructive checks
         run: ./scripts/check.sh
+      - name: Exercise shared mounts in an isolated namespace
+        run: sudo ./tests/mounts.sh

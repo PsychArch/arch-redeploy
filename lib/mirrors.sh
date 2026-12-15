@@ -82,7 +82,7 @@ ra_choose_mirrors() {
 
     alpine_default=$(awk -F '\t' 'NR == 1 {print $3}' <<<"$alpine_results")
     arch_defaults=$(awk -F '\t' 'NR <= 3 {print $3}' <<<"$arch_results" | ra_json_array_from_lines)
-    ra_confirm "Use the ranked mirror selection shown above?" || {
+    [[ ${1:-} == ranked ]] || ra_confirm "Use the ranked mirror selection shown above?" || {
         read -r -p "Alpine mirror base URL [$alpine_default]: " answer
         alpine_default=${answer:-$alpine_default}
         alpine_default=${alpine_default%/}

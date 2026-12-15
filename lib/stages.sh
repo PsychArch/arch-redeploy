@@ -92,6 +92,34 @@ ra_progress_current() {
     esac
 }
 
+ra_json_progress() {
+    local stage=$1 index
+    index=$(ra_stage_index "$stage") || return 1
+    # shellcheck disable=SC2016
+    jq -nc --arg stage "$stage" --argjson step "$((index + 1))" \
+        --argjson total "${#RA_STAGE_IDS[@]}" '{stage:$stage,step:$step,total:$total}'
+}
+
+# Read one atomic snapshot without the writer lock. Use an explicit allowlist.
+ra_status_json() {
+    local snapshot stage
+    if ! ra_state_exists; then
+        ra_json_progress inspect | jq -c '.state="idle"'
+        return
+    fi
+    snapshot=$(jq -ce '
+        {state, install_id, stage:(.progress.current // (if .state=="scheduled" then "armed"
+            elif .state=="prepared" then "review" else "build" end)),
+         disk:.disk.path, hostname:.identity.hostname, profile:(.host.profile // "minimal"),
+         mode:.payload.mode, updated_at:.progress.updated_at,
+         recovery_port:.admin.port, arch_port:(.payload.target_ssh_port // 22),
+         required_ram:.payload.boot_memory_required, required_disk:.payload.disk_bytes_required}
+    ' "$RA_STATE_FILE") || return 1
+    stage=$(jq -r .stage <<<"$snapshot") || return 1
+    # shellcheck disable=SC2016
+    ra_json_progress "$stage" | jq -c --argjson snapshot "$snapshot" '. + $snapshot'
+}
+
 ra_progress_initialize() {
     local current=$1 time=${2:-$(date -u +%FT%TZ)}
     ra_stage_valid "$current" || return 1

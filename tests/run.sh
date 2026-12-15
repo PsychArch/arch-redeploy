@@ -1518,6 +1518,51 @@ test_first_boot() (
 )
 assert "first boot retains recovery when any required check fails" test_first_boot
 
+test_config_input() (
+    local file="$TEST_ROOT/server.toml" json admin key
+    local parser="$PROJECT_ROOT/scripts/read-config.py"
+    cat >"$file" <<'TOML'
+hostname = "host.example"
+timezone = "UTC"
+[admin]
+user = "ops"
+port = 2022
+preserve_authorized_keys = true
+[installation]
+disk = "/dev/vda"
+profile = "server"
+TOML
+    json=$(python3 -I "$parser" "$file") || return 1
+    jq -e '.installation.payload == "offline" and .hostname == "host.example"' <<<"$json" >/dev/null || return 1
+    key=$(cat "$TEST_ROOT/hostkey-builder/etc/ssh/ssh_host_ed25519_key.pub") || return 1
+    admin=$(jq -n --arg key "$key" '{user:"root",port:22,authorized_keys:$key,password_hash:"secret"}')
+    admin=$(ra_review_admin "$admin" "$json" </dev/null) || return 1
+    jq -e '.user == "ops" and .port == 2022 and .password_hash == "!"' <<<"$admin" >/dev/null || return 1
+    if (ra_review_admin '{"authorized_keys":""}' "$json" </dev/null) 2>/dev/null; then return 1; fi
+    for invalid in 'unknown=true' 'payload="online"' 'profile="untrusted"' 'disk="/dev/vdb"'; do
+        cp "$file" "$file.bad"
+        echo "$invalid" >>"$file.bad"
+        if python3 -I "$parser" "$file.bad" >/dev/null 2>&1; then return 1; fi
+    done
+    printf '[installation]\ndisk="/dev/vda"\n' >"$file"
+    python3 -I "$parser" "$file" | jq -e '.installation.profile == "minimal"' >/dev/null
+)
+assert "TOML configuration validates types, requires keys and defaults to offline" test_config_input
+
+test_status_and_profile() (
+    local output
+    printf '%s\n' '{"state":"preparing","admin":{"user":"root","port":2022,"password_hash":"hidden",
+      "authorized_keys":"private"},"host":{"profile":"server","virtual":true},"boot":{"mode":"bios"},
+      "identity":{"hostname":"test.example"},"payload":{"mode":"undecided"}}' >"$RA_STATE_FILE"
+    output=$(ra_status_json) || return 1
+    [[ $output != *hidden* && $output != *private* ]] || return 1
+    jq -e '.step == 2 and .total == 9 and .recovery_port == 2022 and .profile == "server"' <<<"$output" || return 1
+    ra_target_packages_json | jq -e 'index("inetutils") != null' >/dev/null || return 1
+    ra_state_update 'del(.host.profile)' || return 1
+    ra_target_packages_json | jq -e 'index("inetutils") == null' >/dev/null
+)
+assert "JSON progress excludes credentials and the server profile adds utilities" test_status_and_profile
+
 test_target_ssh_uses_port_22() (
     local root="$TEST_ROOT/arch-ssh-target" config="$TEST_ROOT/arch-ssh-config.json"
     target_chroot() { :; }
@@ -1654,6 +1699,10 @@ test_recovery_control() (
         ARCH_REDEPLOY_STAGES_LIBRARY="$PROJECT_ROOT/lib/stages.sh" \
         "$PROJECT_ROOT/installer/control.sh" status) || return 1
     grep -q '^ > 7\.' <<<"$output" || return 1
+    output=$(ARCH_REDEPLOY_CURRENT_STAGE="$current" ARCH_REDEPLOY_ERASE_STARTED="$erased" \
+        ARCH_REDEPLOY_STAGES_LIBRARY="$PROJECT_ROOT/lib/stages.sh" \
+        "$PROJECT_ROOT/installer/control.sh" status --json) || return 1
+    jq -e '.step == 7 and .stage == "install" and .erase_started == false' <<<"$output" || return 1
     ARCH_REDEPLOY_CURRENT_STAGE="$current" \
         ARCH_REDEPLOY_CANCEL_REQUEST="$cancel" \
         ARCH_REDEPLOY_ERASE_STARTED="$erased" \

@@ -29,7 +29,9 @@ docker run --rm --cap-add SYS_ADMIN --security-opt seccomp=unconfined --network 
 ```
 
 Add `-e RA_SMOKE_FULL=1` to `docker run` to build and configure a complete Arch
-root archive. This remains a builder test, not a boot or disk test.
+root archive and recovery image. The full test verifies both SSH keys,
+the server package profile, time synchronization and package cache exclusion.
+It does not boot a kernel or write a physical disk.
 
 ## Separate-machine destructive protocol
 

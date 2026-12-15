@@ -20,13 +20,15 @@ source "$RA_PROJECT_ROOT/lib/boot.sh"
 
 usage() {
     cat <<EOF
-Usage: ./arch-redeploy [COMMAND]
+Usage: ./arch-redeploy [COMMAND | --config FILE]
 
 Run operational commands as root, for example with sudo or doas.
 
 Without a command, arch-redeploy starts or resumes the guided redeploy.
 
 Commands:
+  --config FILE    Prepare from TOML and stop at review
+  status --json    Read progress without waiting for the builder
   status    Show the complete timeline and the captured redeploy plan
   status --known-hosts recovery|arch    Export the selected SSH host key
   cancel    Restore the source boot state and remove owned preparation files
@@ -66,7 +68,11 @@ ra_revalidate_prepared_fingerprint() {
 
 start_preparation() {
     local disk disk_json admin network mirrors boot_mode identity host virtual package_manager install_id
-    local detected_hostname created_at fingerprint
+    local detected_hostname created_at fingerprint config=${1:-} requested_disk='' mirror_choice='' timezone
+    if [[ -n $config ]]; then
+        requested_disk=$(jq -er '.installation.disk' <<<"$config")
+        mirror_choice=ranked
+    fi
     ra_render_timeline inspect
     echo
     ra_ensure_host_dependencies || ra_die "install the listed prerequisites before continuing"
@@ -74,23 +80,28 @@ start_preparation() {
     ra_preflight_builder
     ra_preflight_source_return_hook
     ra_preflight_boot_scheduler
-    disk=$(ra_select_target_disk)
+    disk=$(ra_select_target_disk "$requested_disk")
     ra_validate_boot_storage_target "$disk"
     disk_json=$(ra_disk_identity "$disk")
     [[ $(jq -r .size <<<"$disk_json") -ge 8589934592 ]] ||
         ra_die "target disk must be at least 8 GiB"
 
-    admin=$(ra_review_admin "$(ra_detect_admin)")
+    admin=$(ra_review_admin "$(ra_detect_admin)" "$config")
     network=$(ra_capture_network)
     jq -e '(.ipv4.mode != "none") or (.ipv6.mode != "none")' <<<"$network" >/dev/null ||
         ra_die "no usable default-route network configuration was detected"
-    mirrors=$(ra_choose_mirrors)
+    mirrors=$(ra_choose_mirrors "$mirror_choice")
     boot_mode=$(ra_boot_mode)
-    detected_hostname=$(hostnamectl --static 2>/dev/null || hostname)
+    detected_hostname=$(hostnamectl --static 2>/dev/null || cat /proc/sys/kernel/hostname)
+    timezone=$(ra_detect_timezone)
+    if [[ -n $config ]]; then
+        detected_hostname=$(jq -r --arg fallback "$detected_hostname" '.hostname // $fallback' <<<"$config")
+        timezone=$(jq -r --arg fallback "$timezone" '.timezone // $fallback' <<<"$config")
+    fi
     [[ $detected_hostname =~ ^[A-Za-z0-9][A-Za-z0-9.-]{0,252}$ ]] ||
         ra_die "the detected hostname is not valid for the target: $detected_hostname"
     identity=$(jq -n --arg hostname "$detected_hostname" \
-        --arg timezone "$(ra_detect_timezone)" --arg ntp "$(ra_detect_ntp)" \
+        --arg timezone "$timezone" --arg ntp "$(ra_detect_ntp)" \
         '{hostname:$hostname, timezone:$timezone, ntp:$ntp}')
     virtual=false
     ra_is_virtual_machine && virtual=true
@@ -98,6 +109,11 @@ start_preparation() {
     install_id=$(cat /proc/sys/kernel/random/uuid)
     host=$(jq -n --arg package_manager "$package_manager" --argjson virtual "$virtual" \
         '{package_manager:$package_manager, virtual:$virtual}')
+    if [[ -n $config ]]; then
+        # shellcheck disable=SC2016
+        host=$(jq --argjson options "$config" '. + {profile:$options.installation.profile,
+            payload_policy:$options.installation.payload}' <<<"$host")
+    fi
     created_at=$(date -u +%FT%TZ)
     fingerprint=pending
 
@@ -209,6 +225,8 @@ One-shot boot:     $one_shot
 Disk erasure:      not started
 Boot mode:         $(ra_state_get .boot.mode)
 Payload mode:      $mode
+Package profile:   $(jq -r '.host.profile // "minimal"' "$RA_STATE_FILE")
+NTP preference:    $(jq -r '.identity.ntp // "unknown"' "$RA_STATE_FILE")
 Required RAM:      $(ra_human_bytes "$(jq -r '.payload.boot_memory_required // 0' "$RA_STATE_FILE")")
 Required disk:     $(ra_human_bytes "$(jq -r '.payload.disk_bytes_required // 0' "$RA_STATE_FILE")")
 Kernel:            $(ra_human_bytes "$kernel_size")
@@ -350,7 +368,26 @@ guided_run() {
 }
 
 main() {
-    local command
+    local command config
+    if [[ $# == 2 && $1 == status && $2 == --json ]]; then
+        ra_require_root
+        ra_validate_runtime_paths
+        ra_status_json
+        return
+    fi
+    if [[ $# == 2 && $1 == --config ]]; then
+        ra_require_root
+        ra_acquire_lock
+        if ra_state_exists; then
+            ra_die "a saved operation exists; resume with the bare command or cancel it first"
+        fi
+        ra_require_commands python3 jq
+        config=$(python3 -I "$RA_PROJECT_ROOT/scripts/read-config.py" "$2")
+        start_preparation "$config" </dev/null
+        show_status
+        echo "Paused at review. Run sudo ./arch-redeploy to review and confirm."
+        return
+    fi
     if [[ $# == 3 && $1 == status && $2 == --known-hosts ]]; then
         ra_require_root
         ra_acquire_lock

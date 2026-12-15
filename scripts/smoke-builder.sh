@@ -43,9 +43,9 @@ jq -n '
   {
     protocol:"2", install_id:"11111111-2222-3333-4444-555555555555",disk:{size:21474836480},
     state:"preparing",
-    host:{virtual:true},
+    host:{virtual:true,profile:"server",payload_policy:"offline"},
     boot:{mode:"bios"},
-    identity:{hostname:"builder-smoke", timezone:"UTC"},
+    identity:{hostname:"builder-smoke", timezone:"UTC",ntp:"enabled"},
     admin:{user:"root", port:22, authorized_keys:"", password_hash:"!"},
     network:{ipv4:{mode:"none"}, ipv6:{mode:"none"}, dns:[]},
     mirrors:{
@@ -62,6 +62,19 @@ if [[ ${RA_SMOKE_FULL:-0} == 1 ]]; then
     ra_build_isolated </dev/null
     ra_verify_artifacts
     jq -e '.state == "prepared" and .payload.mode == "offline"' "$RA_STATE_FILE"
+    cd "$RA_STATE_DIR/artifacts"
+    gzip -dc initramfs.img | cpio --quiet -it >"$SMOKE_ROOT/files"
+    if grep -E '(^|/)var/cache/pacman/pkg/.+' "$SMOKE_ROOT/files" >/dev/null; then
+        ra_die "package cache leaked into the recovery image"
+    fi
+    recovery_key=$(gzip -dc initramfs.img | cpio --quiet -i --to-stdout etc/ssh/ssh_host_ed25519_key.pub)
+    arch_key=$(tar -I zstd -xOf rootfs.tar.zst ./etc/ssh/ssh_host_ed25519_key.pub)
+    [[ $recovery_key == "$(ra_state_get .payload.ssh_host_keys.recovery)" ]]
+    [[ $arch_key == "$(ra_state_get .payload.ssh_host_keys.arch)" && $arch_key != "$recovery_key" ]]
+    tar -I zstd -tf rootfs.tar.zst ./usr/bin/hostname \
+        ./etc/systemd/system/sysinit.target.wants/systemd-timesyncd.service >/dev/null
+    ls -lh initramfs.img rootfs.tar.zst
+    cd "$PROJECT_ROOT"
     ra_remove_unmounted_tree "$SMOKE_ROOT"
     echo "full offline builder smoke test passed"
     exit

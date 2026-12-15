@@ -94,7 +94,10 @@ ra_select_target_disk() {
     ra_info "source root disk selected as the redeploy target"
     jq -r '"  \(.path)  \(.size | tostring) bytes  \(.model // "unknown")  serial=\(.serial // "unknown")"' \
         <<<"$selection" >&2
-    disk_path=$(ra_prompt_default "Confirm target disk (all data will be erased after reboot)" "$resolved_default")
+    disk_path=${1:-}
+    if [[ -z $disk_path ]]; then
+        disk_path=$(ra_prompt_default "Confirm target disk (all data will be erased after reboot)" "$resolved_default")
+    fi
     ra_is_block_device "$disk_path" || ra_die "not a block device: $disk_path"
     lsblk -dnro TYPE "$disk_path" | grep -x disk >/dev/null || ra_die "not a whole disk: $disk_path"
     disk_path=$(readlink -f "$disk_path")
@@ -205,9 +208,17 @@ ra_review_admin() {
     keys=$(jq -r .authorized_keys <<<"$admin_json")
     password_hash=$(jq -r .password_hash <<<"$admin_json")
 
-    user=$(ra_prompt_default "Target administrative user" "$user")
+    if [[ -n ${2:-} ]]; then
+        user=$(jq -r --arg fallback "$user" '.admin.user // $fallback' <<<"$2")
+        port=$(jq -r --arg fallback "$port" '.admin.port // $fallback' <<<"$2")
+        if [[ -z $keys ]] || ! ssh-keygen -lf - <<<"$keys" >/dev/null; then
+            ra_die "--config requires a valid SSH key for the invoking administrator"
+        fi
+    else
+        user=$(ra_prompt_default "Target administrative user" "$user")
+        port=$(ra_prompt_default "Recovery SSH port" "$port")
+    fi
     [[ $user =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || ra_die "invalid administrative user name"
-    port=$(ra_prompt_default "Recovery SSH port" "$port")
     if ! [[ $port =~ ^[0-9]+$ ]] || ((port < 1 || port > 65535)); then
         ra_die "invalid recovery SSH port"
     fi

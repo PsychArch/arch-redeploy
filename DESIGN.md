@@ -132,6 +132,17 @@ system. The Alpine minirootfs archive, checksum, and detached signature are
 downloaded from the selected release mirror and verified against the pinned
 official release key in [`assets/alpine-release-key.asc`](assets/alpine-release-key.asc).
 
+The builder runs in a private mount namespace. Temporary bind mounts cannot
+propagate into the source system. Workspace cleanup and archive creation
+require a successful mount inspection with no remaining nested mounts.
+Retrying an offline build reuses the package cache within this namespace.
+The cache is removed before packing the recovery image.
+
+The builder generates independent Ed25519 keys for recovery and Arch. The
+prepared plan seals their public keys for verification before reboot. The
+private keys travel in the protected recovery image and the Arch key also
+travels in the offline archive.
+
 The builder installs the recovery tools, an appropriate Alpine kernel, the Arch
 keyring, and the installer sources. Arch package verification remains enabled;
 the design never switches pacman to an unsigned mode.

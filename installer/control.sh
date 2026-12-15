@@ -16,7 +16,7 @@ usage() {
 Usage: arch-redeploy COMMAND
 
 Commands available in the recovery environment:
-  status    Show the redeploy timeline
+  status [--json]    Show the redeploy timeline
   cancel    Return to the source system if disk erasure has not begun
   help      Show this help
 EOF
@@ -25,7 +25,15 @@ EOF
 case ${1:-status} in
     status)
         current=$(cat "$CURRENT_STAGE" 2>/dev/null || echo revalidate)
-        ra_render_timeline "$current"
+        if [[ ${2:-} == --json ]]; then
+            erased=false
+            [[ ! -e $ERASE_STARTED ]] || erased=true
+            # shellcheck disable=SC2016
+            ra_json_progress "$current" | jq -c --argjson erased "$erased" \
+                '. + {state:"recovery",erase_started:$erased}'
+        else
+            ra_render_timeline "$current"
+        fi
         ;;
     cancel)
         exec 9>"$BOUNDARY_LOCK"

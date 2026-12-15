@@ -83,15 +83,56 @@ Declining the review pauses safely. Run the bare command again to return to the
 same review. Continuing requires both an ordinary confirmation and an exact
 `REDEPLOY /dev/...` confirmation before the one-shot recovery boot is armed.
 
+## Prepare from a configuration file
+
+For repeatable preparation, use `sudo ./arch-redeploy --config server.toml`.
+This optional mode needs Python 3.11 or newer with `tomllib` on the source.
+It requires a fresh operation, a disk that resolves to the current root disk,
+and an SSH key from the invoking administrator. It chooses the ranked mirrors,
+uses the current system values for omitted settings and stops at review.
+Run `sudo ./arch-redeploy` to resume and confirm the exact disk before reboot.
+
+```toml
+hostname = "host.example"
+timezone = "America/Los_Angeles"
+
+[admin]
+user = "root"
+port = 22
+preserve_authorized_keys = true
+
+[installation]
+disk = "/dev/vda"
+payload = "offline"
+profile = "server"
+```
+
+Only `installation.disk` is mandatory. The `admin.user` field names the target
+account. It receives the existing keys of the source user who invoked sudo,
+doas, or the command directly as root. The port is for recovery.
+Configured preparation always requires keys. It accepts no credentials or
+erase confirmation in the file.
+
+The default `offline` policy stops if the archive cannot be built or staged.
+Choose `auto` to allow an operator to consider online fallback during a
+subsequent interactive resume. The default `minimal` package profile keeps
+the base system small. The `server` profile adds `inetutils` (including
+`hostname`), `less`, `nano` and `jq`.
+
 ## Check, cancel, or recover
 
 Operational commands are deliberately limited to:
 
 ```bash
 sudo ./arch-redeploy status
+sudo ./arch-redeploy status --json
 sudo ./arch-redeploy cancel
 ./arch-redeploy help
 ```
+
+The `status --json` command reads an atomic progress snapshot even while the
+builder holds the lock. The source and recovery report `stage`, `step` and
+`total`. After the final reboot read `/var/lib/arch-redeploy/result.json`.
 
 After pausing at review, save the two **public** keys over the trusted source
 SSH connection. Replace `host.example` with the target hostname shown at review.

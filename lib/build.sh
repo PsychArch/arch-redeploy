@@ -336,6 +336,9 @@ ra_target_packages_json() {
     virtual=$(jq -r .host.virtual "$RA_STATE_FILE")
     {
         printf '%s\n' archlinux-keyring base linux grub openssh e2fsprogs
+        if [[ $(jq -r '.host.profile // "minimal"' "$RA_STATE_FILE") == server ]]; then
+            printf '%s\n' inetutils less nano jq
+        fi
         [[ $admin == root ]] || printf '%s\n' sudo
         [[ $boot_mode == uefi ]] && printf '%s\n' efibootmgr dosfstools
         if [[ $virtual != true ]]; then
@@ -675,6 +678,8 @@ ra_disarm_build_cleanup() {
 
 ra_offline_retry() {
     local work=$1 answer
+    [[ $(jq -r '.host.payload_policy // "auto"' "$RA_STATE_FILE") != offline ]] ||
+        ra_die "offline-only build failed; rerun arch-redeploy to retry"
     while true; do
         printf 'Offline build failed. [r]etry, [i]nspect, [o]nline fallback, [s]top (default): ' >&2
         read -r answer || ra_die "offline build interrupted"
@@ -692,6 +697,8 @@ ra_offline_retry() {
 
 ra_accept_online() {
     local lock=$1
+    [[ $(jq -r '.host.payload_policy // "auto"' "$RA_STATE_FILE") != offline ]] ||
+        ra_die "offline-only payload cannot fit this host"
     ra_warn "online mode needs package downloads after disk erasure"
     ra_confirm "Check mirrors and prepare online-after-wipe mode?" || ra_die "preparation cancelled"
     ra_require_online_fallback "$lock"

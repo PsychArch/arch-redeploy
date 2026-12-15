@@ -39,7 +39,7 @@ ra_print_host_dependency_command() {
 }
 
 ra_ensure_host_dependencies() {
-    local -a required=(curl jq lsblk sfdisk findmnt cpio gzip zstd gpg tar ip flock sha256sum numfmt du)
+    local -a required=(curl jq lsblk sfdisk findmnt cpio gzip zstd gpg tar ip flock sha256sum numfmt du unshare realpath mount umount mountpoint chroot)
     local -a missing=()
     local command_name manager mode
     for command_name in "${required[@]}"; do
@@ -106,6 +106,18 @@ ra_verify_alpine_release() {
     rm -rf "$gpg_home"
 }
 
+ra_private_mounts() {
+    unshare --mount --propagation private -- "$@"
+}
+
+ra_build_isolated() {
+    # The parent retains the operation lock. Only the builder needs new mounts.
+    ra_require_unmounted "$RA_STATE_DIR" || ra_die "existing mounts in the state directory"
+    ra_cleanup_stale_builds || ra_die "cannot reclaim an interrupted installer build"
+    # shellcheck disable=SC2016
+    ra_private_mounts bash -c 'source "$RA_PROJECT_ROOT/lib/build.sh"; source "$RA_PROJECT_ROOT/lib/boot.sh"; ra_build_installer'
+}
+
 ra_mount_builder_root() {
     local root=$1
     mkdir -p "$root/dev" "$root/proc" "$root/sys" "$root/run"
@@ -120,7 +132,7 @@ ra_mount_builder_root() {
 
 ra_unmount_builder_root() {
     local root=$1 path
-    for path in run sys proc dev; do
+    for path in target run sys proc dev; do
         if mountpoint -q "$root/$path"; then
             umount -R "$root/$path" 2>/dev/null || umount -R -l "$root/$path" 2>/dev/null || true
         fi
@@ -464,6 +476,7 @@ ra_build_arch_payload() (
         return 1
     fi
     umount "$alpine_root/target" || return 1
+    ra_require_unmounted "$arch_root" || return 1
     gpgconf --homedir "$arch_root/etc/pacman.d/gnupg" --kill all 2>/dev/null || true
     find "$arch_root/etc/pacman.d/gnupg" -type s -delete 2>/dev/null || true
     rm -rf "${arch_root:?}/var/cache/pacman/pkg"/*
@@ -472,7 +485,7 @@ ra_build_arch_payload() (
     zstd -q -t "$archive" || return 1
     tar -I zstd -tf "$archive" ./etc/arch-release ./boot/vmlinuz-linux >/dev/null || return 1
     du -sb "$arch_root" | awk '{print $1}' >"$archive.unpacked-bytes" || return 1
-    rm -rf "$arch_root"
+    ra_remove_unmounted_tree "$arch_root"
 )
 
 ra_install_installer_sources() {
@@ -506,11 +519,13 @@ ra_pack_initramfs() {
     ra_install_installer_sources "$root"
     ra_builder_chroot "$root" gpgconf --homedir /etc/pacman.d/gnupg --kill all 2>/dev/null || true
     find "$root/etc/pacman.d/gnupg" -type s -delete 2>/dev/null || true
-    rm -rf "${root:?}/boot"/* "$root/usr/share/doc" "$root/usr/share/info" "$root/usr/share/man"
+    ra_unmount_builder_root "$root"
+    ra_require_unmounted "$root" || ra_die "unsafe installer image"
+    rm -rf "$root/usr/share/doc" "$root/usr/share/info" "$root/usr/share/man"
     rm -rf "$root/var/cache/apk"/* "$root/tmp"/* "$root/var/log"/*
     (
         cd "$root"
-        find . -xdev -print0 | cpio --null --quiet -o -H newc | gzip -1 >"$output"
+        find . -xdev -path './boot/*' -prune -o -print0 | cpio --null --quiet -o -H newc | gzip -1 >"$output"
     )
     gzip -t "$output"
     printf '%s' "$kernel_package" >"$output.kernel-package"
@@ -572,54 +587,47 @@ ra_finalize_prepared_artifacts() {
         --arg prepared_at "$prepared_at"
 }
 
+ra_remove_workspace() {
+    local work=$1
+    [[ $work == "$RA_STATE_DIR/tmp/build."* && ! -L $RA_STATE_DIR/tmp &&
+        $(dirname -- "$work") == "$RA_STATE_DIR/tmp" ]] || return 1
+    ra_remove_unmounted_tree "$work"
+}
+
 ra_cleanup_stale_builds() {
-    local build_root="$RA_STATE_DIR/tmp" work
-    [[ -d $build_root ]] || return 0
-    for work in "$build_root"/build.*; do
+    local work
+    for work in "$RA_STATE_DIR"/tmp/build.*; do
         [[ -d $work ]] || continue
-        [[ $work == "$RA_STATE_DIR/tmp/build."* ]] || return 1
-        ra_cleanup_mounts "$work/alpine"
-        ra_unmount_builder_root "$work/alpine"
-        if findmnt -rn -o TARGET |
-            awk -v root="$work" '$0 == root || index($0, root "/") == 1 {found=1} END {exit !found}'; then
-            ra_error "could not unmount stale build workspace: $work"
-            return 1
-        fi
-        rm -rf -- "$work"
+        # Never unmount anything inherited from the source host.
+        ra_remove_workspace "$work" || return 1
     done
 }
 
 RA_BUILD_CLEANUP_WORK=
-RA_BUILD_CLEANUP_ALPINE_ROOT=
 
 ra_run_build_cleanup() {
-    local work=${RA_BUILD_CLEANUP_WORK:-}
-    local alpine_root=${RA_BUILD_CLEANUP_ALPINE_ROOT:-}
-    [[ -n $work && $work == "$RA_STATE_DIR/tmp/build."* &&
-        $alpine_root == "$work/alpine" ]] || return 0
-    ra_unmount_builder_root "$alpine_root"
-    rm -rf -- "$work"
+    local work=$RA_BUILD_CLEANUP_WORK
+    [[ -n $work ]] || return 0
+    ra_unmount_builder_root "$work/alpine"
+    ra_remove_workspace "$work"
 }
 
 ra_arm_build_cleanup() {
-    local work=$1 alpine_root=$2
-    [[ $work == "$RA_STATE_DIR/tmp/build."* && $alpine_root == "$work/alpine" ]] || return 1
-    RA_BUILD_CLEANUP_WORK=$work
-    RA_BUILD_CLEANUP_ALPINE_ROOT=$alpine_root
+    RA_BUILD_CLEANUP_WORK=$1
     trap 'ra_run_build_cleanup' EXIT
 }
 
 ra_disarm_build_cleanup() {
     trap - EXIT
     RA_BUILD_CLEANUP_WORK=
-    RA_BUILD_CLEANUP_ALPINE_ROOT=
 }
 
 ra_build_installer() {
     local work artifacts alpine_root packages_json payload_archive initramfs memory_bytes payload_mode=online
     local rootfs_sha='' rootfs_bytes=0
     local required_bytes free_bytes disk_required_bytes
-    ra_cleanup_stale_builds || ra_die "could not reclaim an interrupted installer build"
+    [[ $(findmnt -no PROPAGATION -T "$RA_STATE_DIR") == private ]] ||
+        ra_die "the builder requires a private mount namespace"
     work=$(ra_tempdir build)
     artifacts="$RA_STATE_DIR/artifacts"
     mkdir -p "$artifacts"
@@ -634,7 +642,7 @@ ra_build_installer() {
     ra_state_update '.payload = {mode:"undecided", packages:$packages, target_ssh_port:22}' \
         --argjson packages "$packages_json"
 
-    ra_arm_build_cleanup "$work" "$alpine_root"
+    ra_arm_build_cleanup "$work"
     ra_build_alpine_root "$work"
     ra_write_package_lock "$alpine_root" "$packages_json"
 
@@ -745,6 +753,6 @@ ra_build_installer() {
         }' | ra_atomic_json "$artifacts/complete.json"
     ra_finalize_prepared_artifacts ||
         ra_die "could not commit the verified preparation artifacts"
-    rm -rf "$work"
+    ra_run_build_cleanup
     ra_disarm_build_cleanup
 }

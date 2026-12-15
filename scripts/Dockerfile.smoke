@@ -18,4 +18,4 @@ RUN apk add --no-cache \
     util-linux-misc \
     zstd
 
-ENTRYPOINT ["/project/scripts/smoke-builder.sh"]
+ENTRYPOINT ["unshare", "--mount", "--propagation", "private", "--", "/project/scripts/smoke-builder.sh"]

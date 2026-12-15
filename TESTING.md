@@ -14,6 +14,11 @@ rollback tests, network generation tests, and release-key verification:
 
 It does not change firmware, touch a block device, or run QEMU.
 
+Run `sudo ./tests/mounts.sh` to exercise bind propagation on a small private
+tmpfs with shared mounts. It verifies that the builder sees private mounts,
+refuses to remove a workspace with a residual bind mount and leaves the
+parent namespace clean. No block device is used.
+
 An optional disposable-container smoke test verifies the live signed Alpine
 release, Arch keyring, package transaction, and builder without a block device:
 

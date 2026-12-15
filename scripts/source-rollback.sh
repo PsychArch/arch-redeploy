@@ -28,5 +28,5 @@ ra_acquire_lock
 echo "arch-redeploy: the source system booted; restoring its original boot state"
 ra_unschedule_boot
 ra_remove_source_return_hook
-rm -rf "$ROLLBACK_STATE_DIR"
+ra_remove_unmounted_tree "$ROLLBACK_STATE_DIR"
 echo "arch-redeploy: source rollback completed"

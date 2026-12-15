@@ -171,7 +171,7 @@ build_preparation() {
     if ra_finalize_prepared_artifacts; then
         ra_info "reused the previously verified installer artifacts"
     else
-        ra_build_installer
+        ra_build_isolated
     fi
     ra_revalidate_prepared_fingerprint
     ra_progress_set review || ra_die "could not record completed preparation"
@@ -278,7 +278,7 @@ cancel_owned_state() {
     ra_unschedule_boot
     ra_remove_source_return_hook
     [[ $state_dir == */arch-redeploy ]] || ra_die "refusing an unsafe state cleanup path"
-    rm -rf "$state_dir"
+    ra_remove_unmounted_tree "$state_dir"
 }
 
 cancel_state() {

@@ -199,14 +199,14 @@ ra_preflight_boot_scheduler() {
     esac
     boot_source=$(findmnt -T /boot -rn -o SOURCE)
     boot_source=${boot_source%%\[*}
-    if lsblk -srno TYPE "$boot_source" 2>/dev/null | grep -Eq '^crypt'; then
+    if lsblk -srno TYPE "$boot_source" 2>/dev/null | grep -E '^crypt' >/dev/null; then
         ra_die "one-shot boot from an encrypted /boot filesystem is not supported"
     fi
     if [[ $mode == uefi ]]; then
         standalone_command=$(ra_grub_command mkstandalone || true)
         [[ -n $standalone_command ]] || ra_die "grub-mkstandalone or grub2-mkstandalone is required"
         ra_require_commands efibootmgr
-        efibootmgr --help 2>&1 | grep -q -- '--create-only' ||
+        efibootmgr --help 2>&1 | grep -- '--create-only' >/dev/null ||
             ra_die "efibootmgr with --create-only support is required for one-shot UEFI boot"
         esp_info=$(ra_find_esp) || ra_die "the EFI system partition is no longer mounted"
         IFS=$'\t' read -r esp_mount _ <<<"$esp_info"
@@ -217,7 +217,7 @@ ra_preflight_boot_scheduler() {
             ra_die "could not measure free space on the EFI system partition"
         ((available >= required)) ||
             ra_die "the EFI system partition needs $(ra_human_bytes "$required") free for the temporary one-shot loader"
-        if lsblk -srno TYPE "$boot_source" 2>/dev/null | grep -Eq '^(mpath|raid)'; then
+        if lsblk -srno TYPE "$boot_source" 2>/dev/null | grep -E '^(mpath|raid)' >/dev/null; then
             ra_die "UEFI one-shot boot from multipath or RAID-backed /boot is not supported"
         fi
     else
@@ -274,7 +274,7 @@ ra_stage_boot_files() {
     else
         [[ $pending == "${RA_BOOT_DIR}.pending-$install_id" ]] ||
             ra_die "refusing an unsafe boot-artifact staging path"
-        rm -rf -- "$pending"
+        ra_remove_unmounted_tree "$pending" || return 1
         mkdir -p "$pending"
         destination=$pending
     fi
@@ -486,7 +486,7 @@ EOF
         chmod 0755 "$init_script" || return 1
         rc-update add arch-redeploy-return default || return 1
     else
-        rm -rf "$runtime"
+        ra_remove_unmounted_tree "$runtime"
         ra_state_update 'del(.return_hook, .runtime)'
         ra_error "source rollback requires systemd or OpenRC"
         return 1
@@ -586,7 +586,7 @@ ra_remove_owned_efi_dir() {
     install_id=$(jq -r '.install_id // empty' "$RA_STATE_FILE" 2>/dev/null || true)
     if [[ $efi_dir == */EFI/arch-redeploy && -n $install_id &&
         -f $efi_dir/install-id ]] && [[ $(cat "$efi_dir/install-id") == "$install_id" ]]; then
-        rm -rf "$efi_dir"
+        ra_remove_unmounted_tree "$efi_dir"
     elif [[ -d $efi_dir && -z $(find "$efi_dir" -mindepth 1 -print -quit) ]]; then
         rmdir "$efi_dir"
     else
@@ -891,12 +891,12 @@ ra_remove_owned_boot_dir() {
     pending="${RA_BOOT_DIR}.pending-$install_id"
     if [[ -n $install_id && $pending == "${RA_BOOT_DIR}.pending-$install_id" &&
         -e $pending ]]; then
-        rm -rf -- "$pending"
+        ra_remove_unmounted_tree "$pending" || return 1
     fi
     [[ -e $RA_BOOT_DIR ]] || return 0
     if [[ -n $install_id && -f $RA_BOOT_DIR/install-id ]] &&
         [[ $(cat "$RA_BOOT_DIR/install-id") == "$install_id" ]]; then
-        rm -rf "$RA_BOOT_DIR"
+        ra_remove_unmounted_tree "$RA_BOOT_DIR"
     elif [[ -d $RA_BOOT_DIR && -z $(find "$RA_BOOT_DIR" -mindepth 1 -print -quit) ]]; then
         rmdir "$RA_BOOT_DIR"
     else

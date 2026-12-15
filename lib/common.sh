@@ -159,13 +159,30 @@ ra_tempdir() {
     mktemp -d "$RA_STATE_DIR/tmp/$1.XXXXXX"
 }
 
-ra_cleanup_mounts() {
-    local root=${1:-}
-    [[ -n $root ]] || return 0
-    if mountpoint -q "$root/target"; then umount -R "$root/target" || true; fi
-    if mountpoint -q "$root/dev"; then umount -R "$root/dev" || true; fi
-    if mountpoint -q "$root/proc"; then umount -R "$root/proc" || true; fi
-    if mountpoint -q "$root/sys"; then umount -R "$root/sys" || true; fi
+# Refuse removal even on inspection errors. --one-file-system alone cannot
+# distinguish bind mounts on the same filesystem. Match canonical path components.
+ra_require_unmounted() {
+    local root mounts
+    root=$(realpath -e -- "$1") || return 1
+    [[ $root != / && ! -L $1 ]] || return 1
+    mounts=$(findmnt --json --list --output TARGET) || {
+        ra_error "cannot inspect mounts under $root"
+        return 1
+    }
+    # shellcheck disable=SC2016
+    if ! jq -e --arg root "$root" '
+        .filesystems | any(.target == "/") and
+        all(.target | type == "string" and . != $root and (startswith($root + "/") | not))
+    ' <<<"$mounts" >/dev/null; then
+        ra_error "cannot confirm that $root is free of mounts; leaving it intact"
+        return 1
+    fi
+}
+
+ra_remove_unmounted_tree() {
+    [[ -e $1 || -L $1 ]] || return 0
+    ra_require_unmounted "$1" || return 1
+    rm -rf --one-file-system -- "$1"
 }
 
 ra_json_array_from_lines() {

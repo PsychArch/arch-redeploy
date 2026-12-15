@@ -193,8 +193,8 @@ configure_live_family() {
     elif [[ $mode == dhcp && $family == ipv6 ]]; then
         sysctl -q -w "net.ipv6.conf.$iface.accept_ra=2" || return 1
         for _ in $(seq 1 30); do
-            if ip -6 address show dev "$iface" scope global | grep -q 'inet6 ' &&
-                ip -6 route show default dev "$iface" | grep -q .; then
+            if ip -6 address show dev "$iface" scope global | grep 'inet6 ' >/dev/null &&
+                ip -6 route show default dev "$iface" | grep . >/dev/null; then
                 ipv6_ready=true
                 break
             fi

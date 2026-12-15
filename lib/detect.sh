@@ -96,7 +96,7 @@ ra_select_target_disk() {
         <<<"$selection" >&2
     disk_path=$(ra_prompt_default "Confirm target disk (all data will be erased after reboot)" "$resolved_default")
     ra_is_block_device "$disk_path" || ra_die "not a block device: $disk_path"
-    lsblk -dnro TYPE "$disk_path" | grep -qx disk || ra_die "not a whole disk: $disk_path"
+    lsblk -dnro TYPE "$disk_path" | grep -x disk >/dev/null || ra_die "not a whole disk: $disk_path"
     disk_path=$(readlink -f "$disk_path")
     [[ $disk_path == "$resolved_default" ]] ||
         ra_die "v1 only reinstalls the single disk backing the current root filesystem: $resolved_default"

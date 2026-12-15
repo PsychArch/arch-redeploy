@@ -10,7 +10,7 @@ echo
 
 systemctl -q is-active sshd.service
 systemctl -q is-active systemd-networkd.service
-ip route show default | grep -q . || ip -6 route show default | grep -q .
+ip route show default | grep . >/dev/null || ip -6 route show default | grep . >/dev/null
 
 result_dir=/var/lib/arch-redeploy
 result_file=$result_dir/result.json

@@ -152,7 +152,7 @@ networking is then optional after the persistent recovery state exists.
 If a complete archive cannot be built, preparation resolves the exact package
 names, versions, and mirror-relative paths into a lock file. Every locked
 package and detached signature must be reachable from at least two selected
-mirrors before online mode is offered. Recovery repeats that preflight before
+mirrors before online mode is committed. Recovery repeats that preflight before
 erasure and verifies each downloaded package signature and identity.
 
 Proxy credentials and custom CA paths are not copied into recovery. A source
@@ -288,8 +288,11 @@ Before reboot, recovery checks the Arch release marker, kernel, initramfs, SSH
 configuration, enabled services, and GRUB configuration. It also installs a
 one-shot finalizer in the target.
 
-On first Arch boot, the finalizer requires active SSH, active networking, and a
-default route before cleanup. It records a durable result in
+On first Arch boot the finalizer checks the root UUID, GRUB, SSH settings,
+the selected authentication method and the expected time service. Each
+configured address family needs a global address and route on the captured
+MAC. A DNS query through the configured resolver must succeed. Failed checks
+keep recovery available and retry after a minute. It records a durable result in
 `/var/lib/arch-redeploy/result.json`, removes the persistent recovery files and
 temporary boot entries, regenerates GRUB configuration, and finally removes its
 own service and helper files. A failed health check leaves recovery resources in

@@ -33,6 +33,10 @@ can be captured and checked before erasure.
 Source distributions using `apt-get`, `dnf` or `yum`, `zypper`, `apk`, or
 `pacman` are recognized. Preparation reports distro-specific commands for
 missing dependencies but never invokes the source package manager itself.
+Copy the complete checkout, including `scripts/source-rollback.sh` and `assets/`.
+Preparation requires permission to create a private mount namespace with
+util-linux `unshare`. It refuses to archive or remove a workspace containing
+live mounts.
 
 Windows, ARM, encrypted target layouts, RAID or multipath roots, custom or
 preserved partitions, bonds, bridges, VLAN default routes, and full-disk backup
@@ -70,9 +74,10 @@ Arch redeploy progress - stage 2 of 9
 Before scheduling a reboot, the tool checks the host and target disk, captures
 the administrator and network settings, verifies its installer and Arch
 payload, and shows the complete plan for review. It prefers a complete offline
-payload so package downloads are not required after erasure. If that cannot be
-built, the review clearly marks an online fallback that depends on two verified
-mirrors. A source that needs a proxy or custom CA must use the offline payload.
+payload so package downloads are not required after erasure. If this build fails, inspect the workspace from another terminal,
+retry with the same package cache, or stop and resume later. Choosing online
+fallback asks for consent before checking every package and signature on
+two mirrors. The review identifies this mode explicitly. A source that needs a proxy or custom CA must use the offline payload.
 
 Declining the review pauses safely. Run the bare command again to return to the
 same review. Continuing requires both an ordinary confirmation and an exact
@@ -86,6 +91,24 @@ Operational commands are deliberately limited to:
 sudo ./arch-redeploy status
 sudo ./arch-redeploy cancel
 ./arch-redeploy help
+```
+
+After pausing at review, save the two **public** keys over the trusted source
+SSH connection. Replace `host.example` with the target hostname shown at review.
+
+```bash
+ssh root@host.example 'cd arch-redeploy && ./arch-redeploy status --known-hosts recovery' > recovery.hosts
+ssh root@host.example 'cd arch-redeploy && ./arch-redeploy status --known-hosts arch' > arch.hosts
+```
+
+Use the matching file for each connection, with the recovery port shown during
+review, then port 22 for Arch. Check the fingerprint against the review.
+For a target accessed by IP, use `-o HostKeyAlias=host.example` on port 22.
+The recovery and target private keys are staged inside the protected installer
+image. Treat the image and offline archive as secrets.
+
+```bash
+ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=arch.hosts root@host.example
 ```
 
 Before reboot, `cancel` restores the prior boot selection and removes the files
@@ -147,8 +170,11 @@ The final Arch layout is fixed ext4:
 - BIOS up to 2 TiB: MBR and one bootable ext4 root.
 - BIOS above 2 TiB: GPT, a BIOS-boot partition, and one ext4 root.
 
-On its first healthy boot, Arch checks SSH and network availability before
-removing the temporary recovery system. The result is recorded in
+Arch preserves the detected NTP preference with systemd-timesyncd.
+Before removing recovery, Arch checks the root UUID and boot files, SSH
+configuration and credentials, every captured network family, and DNS lookup
+of `archlinux.org`. If these checks fail, recovery stays available and the
+service retries every minute. Inspect `journalctl -u arch-redeploy-finalize`. The result is recorded in
 `/var/lib/arch-redeploy/result.json`.
 
 ## Project documentation

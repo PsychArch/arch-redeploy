@@ -1454,6 +1454,70 @@ assert_eq "separate IPv4 and IPv6 NICs get separate networkd files" "2" \
 assert "DHCPv6 is attached to the IPv6 MAC" grep -lq 'MACAddress=52:54:00:00:00:06' \
     "$(grep -l 'DHCP=ipv6' "$separate_root/etc/systemd/network"/*-arch-redeploy.network)"
 
+test_preflight_missing_script() (
+    local output
+    RA_PROJECT_ROOT=$TEST_ROOT
+    if output=$(ra_preflight_builder 2>&1); then return 1; fi
+    [[ $output == *scripts/source-rollback.sh* ]]
+)
+assert "preflight identifies missing rollback script before downloading" test_preflight_missing_script
+
+test_retry_policy() (
+    local marker="$TEST_ROOT/fallback-check"
+    # shellcheck disable=SC2317,SC2329
+    ra_require_online_fallback() { touch "$marker"; }
+    if (ra_accept_online dummy <<<n) 2>/dev/null; then return 1; fi
+    [[ ! -e $marker ]] || return 1
+    ra_offline_retry "$TEST_ROOT" <<< $'i\nr' 2>/dev/null || return 1
+    if ra_offline_retry "$TEST_ROOT" <<<o 2>/dev/null; then return 1; fi
+    [[ ! -e $marker ]]
+)
+assert "offline retry and inspection precede any fallback package probes" test_retry_policy
+
+test_host_keys() (
+    local root="$TEST_ROOT/hostkey-builder" arch="$TEST_ROOT/hostkey-arch" key
+    printf '%s\n' '{"identity":{"hostname":"host.example"},"admin":{"port":2022}}' >"$RA_STATE_FILE"
+    ra_prepare_host_keys "$root" || return 1
+    key="$root/etc/arch-redeploy/arch_ed25519"
+    target_install_host_key "$arch" "$key" || return 1
+    [[ $(stat -c %a "$arch/etc/ssh/ssh_host_ed25519_key") == 600 ]] || return 1
+    [[ $(ra_known_host arch) == "host.example $(cat "$key.pub")" ]] || return 1
+    [[ $(ra_known_host recovery) == "[host.example]:2022 $(cat "$root/etc/ssh/ssh_host_ed25519_key.pub")" ]] || return 1
+    ! cmp -s "$key" "$root/etc/ssh/ssh_host_ed25519_key"
+)
+assert "separate recovery and Arch host keys match port-aware exports" test_host_keys
+
+# shellcheck source=installer/health.sh
+source "$PROJECT_ROOT/installer/health.sh"
+test_first_boot() (
+    local expectation="$TEST_ROOT/expected" config="$TEST_ROOT/firstboot.json" absent_unit='' fail=''
+    printf '%s\n' '{"identity":{"ntp":"enabled"},"admin":{"user":"root","authorized_keys":"example"},
+      "network":{"ipv4":{"mode":"static","mac":"aa","address":"192.0.2.1/32"},
+                 "ipv6":{"mode":"dhcp","mac":"bb"}}}' >"$config"
+    target_write_expectations "$config" >"$expectation" || return 1
+    grep -qx "root $(printf 'example\n' | sha256sum | cut -d' ' -f1) enabled" "$expectation" || return 1
+    grep -qx '4 aa 192.0.2.1/32' "$expectation" || return 1
+    grep -qx '6 bb auto' "$expectation" || return 1
+    # shellcheck disable=SC2317,SC2329
+    systemctl() { [[ $3 != "$absent_unit" ]]; }
+    # shellcheck disable=SC2317,SC2329
+    health_network() { [[ $1 != "$fail" ]]; }
+    # shellcheck disable=SC2317,SC2329
+    health_boot() { [[ $fail != boot ]]; }
+    # shellcheck disable=SC2317,SC2329
+    health_ssh() { [[ $fail != ssh ]]; }
+    # shellcheck disable=SC2317,SC2329
+    timeout() { [[ $fail != dns ]]; }
+    health_check "$expectation" || return 1
+    for fail in 4 6 boot ssh dns; do
+        if health_check "$expectation" 2>/dev/null; then return 1; fi
+    done
+    fail=
+    absent_unit=systemd-timesyncd.service
+    ! health_check "$expectation"
+)
+assert "first boot retains recovery when any required check fails" test_first_boot
+
 test_target_ssh_uses_port_22() (
     local root="$TEST_ROOT/arch-ssh-target" config="$TEST_ROOT/arch-ssh-config.json"
     target_chroot() { :; }

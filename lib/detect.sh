@@ -144,6 +144,24 @@ ra_disk_identity_matches() {
     ' <<<"$expected_json" >/dev/null
 }
 
+ra_detect_ntp() {
+    local status
+    status=$(timedatectl show -p NTP --value 2>/dev/null || true)
+    case $status in
+        yes|true) echo enabled ;;
+        no|false) echo disabled ;;
+        *)
+            if systemctl is-active --quiet systemd-timesyncd.service chronyd.service \
+                chrony.service ntpd.service 2>/dev/null ||
+                rc-service -q ntpd status >/dev/null 2>&1 ||
+                rc-service -q chronyd status >/dev/null 2>&1; then
+                echo enabled
+            else
+                echo unknown
+            fi ;;
+    esac
+}
+
 ra_detect_timezone() {
     local timezone=
     timezone=$(timedatectl show -p Timezone --value 2>/dev/null || true)

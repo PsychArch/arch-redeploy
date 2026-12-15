@@ -851,9 +851,10 @@ main() {
         target_unmount_pseudo "$TARGET"
         return 1
     fi
-    if ! target_configure "$TARGET" "$CONFIG" ||
+    if ! target_install_host_key "$TARGET" /etc/arch-redeploy/arch_ed25519 ||
+        ! target_configure "$TARGET" "$CONFIG" ||
         ! target_chroot "$TARGET" mkinitcpio -P ||
-        ! target_install_finalize_service "$TARGET"; then
+        ! target_install_finalize_service "$TARGET" "$CONFIG"; then
         target_unmount_pseudo "$TARGET"
         return 1
     fi

@@ -8,9 +8,12 @@ source /usr/local/lib/arch-redeploy/stages.sh
 ra_render_timeline cleanup
 echo
 
-systemctl -q is-active sshd.service
-systemctl -q is-active systemd-networkd.service
-ip route show default | grep . >/dev/null || ip -6 route show default | grep . >/dev/null
+# shellcheck source=installer/health.sh
+source /usr/local/lib/arch-redeploy/health.sh
+health_check /usr/local/lib/arch-redeploy/expected || {
+    echo "First-boot checks failed. Keeping recovery and retrying in 60 seconds." >&2
+    exit 1
+}
 
 result_dir=/var/lib/arch-redeploy
 result_file=$result_dir/result.json
@@ -39,7 +42,10 @@ compact_install_id=${install_id//-/}
 source_boot_label=$(printf 'arch-redeploy-%.8s' "${compact_install_id,,}")
 recovery_boot_label=$(printf 'arch-redeploy-recovery-%.8s' "${compact_install_id,,}")
 rm -f /etc/grub.d/41_arch_redeploy_recovery
-grub-mkconfig -o /boot/grub/grub.cfg
+grub-mkconfig -o /boot/grub/grub.cfg.new-arch
+grub-script-check /boot/grub/grub.cfg.new-arch
+grep -Fq "root=UUID=$(findmnt -no UUID /)" /boot/grub/grub.cfg.new-arch
+mv -f /boot/grub/grub.cfg.new-arch /boot/grub/grub.cfg
 if [[ -d /sys/firmware/efi ]]; then
     if command -v efibootmgr >/dev/null; then
         while IFS= read -r bootnum; do
@@ -71,3 +77,4 @@ rm -f /etc/systemd/system/arch-redeploy-finalize.service
 systemctl daemon-reload 2>/dev/null || true
 rm -f /usr/local/lib/arch-redeploy/finalize.sh
 rm -f /usr/local/lib/arch-redeploy/stages.sh
+rm -f /usr/local/lib/arch-redeploy/{health.sh,expected}

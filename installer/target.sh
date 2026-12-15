@@ -117,6 +117,12 @@ target_write_network() {
     ln -snf /run/systemd/resolve/stub-resolv.conf "$root/etc/resolv.conf"
 }
 
+target_install_host_key() {
+    local root=$1 key=$2 destination="$1/etc/ssh/ssh_host_ed25519_key"
+    install -Dm0600 "$key" "$destination" &&
+        install -m0644 "$key.pub" "$destination.pub"
+}
+
 target_configure() {
     local root=$1 config=$2 user keys password_hash home
     local hostname timezone
@@ -169,12 +175,36 @@ EOF
 
     target_write_network "$root" "$config" || return 1
     target_chroot "$root" systemctl enable sshd.service systemd-networkd.service systemd-resolved.service || return 1
+    case $(jq -r '.identity.ntp // "unknown"' "$config") in
+        enabled) target_chroot "$root" systemctl enable systemd-timesyncd.service || return 1 ;;
+        disabled) target_chroot "$root" systemctl disable systemd-timesyncd.service || return 1 ;;
+    esac
     target_chroot "$root" ssh-keygen -A || return 1
     target_chroot "$root" sshd -t
 }
 
+target_write_expectations() {
+    local config=$1 auth=password keys
+    keys=$(jq -r '.admin.authorized_keys // ""' "$config") || return 1
+    if [[ -n $keys ]]; then
+        auth=$(printf '%s\n' "$keys" | sha256sum | cut -d' ' -f1) || return 1
+    fi
+    # shellcheck disable=SC2016
+    jq -er --arg auth "$auth" '
+        [.admin.user, $auth, (.identity.ntp // "unknown")] | join(" ")
+    ' "$config" || return 1
+    jq -er '
+        .network | ("4","6") as $f | .["ipv" + $f] |
+        [$f, (if .mode == "none" then "none" else .mac end),
+         (if .mode == "static" then .address else "auto" end)] | join(" ")
+    ' "$config"
+}
+
 target_install_finalize_service() {
-    local root=$1
+    local root=$1 config=$2
+    install -Dm0644 /usr/local/lib/arch-redeploy/health.sh \
+        "$root/usr/local/lib/arch-redeploy/health.sh" || return 1
+    target_write_expectations "$config" >"$root/usr/local/lib/arch-redeploy/expected" || return 1
     install -Dm0755 /usr/local/lib/arch-redeploy/finalize.sh \
         "$root/usr/local/lib/arch-redeploy/finalize.sh" || return 1
     install -Dm0644 /usr/local/lib/arch-redeploy/stages.sh \
@@ -182,12 +212,14 @@ target_install_finalize_service() {
     cat >"$root/etc/systemd/system/arch-redeploy-finalize.service" <<'EOF'
 [Unit]
 Description=Remove the temporary Arch redeploy recovery environment after a healthy first boot
-After=network-online.target sshd.service
+After=network-online.target sshd.service systemd-resolved.service systemd-timesyncd.service
 Wants=network-online.target
 
 [Service]
 Type=oneshot
 ExecStart=/usr/local/lib/arch-redeploy/finalize.sh
+Restart=on-failure
+RestartSec=60
 
 [Install]
 WantedBy=multi-user.target

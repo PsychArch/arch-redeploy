@@ -28,6 +28,7 @@ Without a command, arch-redeploy starts or resumes the guided redeploy.
 
 Commands:
   status    Show the complete timeline and the captured redeploy plan
+  status --known-hosts recovery|arch    Export the selected SSH host key
   cancel    Restore the source boot state and remove owned preparation files
   help      Show this help
 
@@ -70,6 +71,7 @@ start_preparation() {
     echo
     ra_ensure_host_dependencies || ra_die "install the listed prerequisites before continuing"
     ra_preflight_host
+    ra_preflight_builder
     ra_preflight_source_return_hook
     ra_preflight_boot_scheduler
     disk=$(ra_select_target_disk)
@@ -88,7 +90,8 @@ start_preparation() {
     [[ $detected_hostname =~ ^[A-Za-z0-9][A-Za-z0-9.-]{0,252}$ ]] ||
         ra_die "the detected hostname is not valid for the target: $detected_hostname"
     identity=$(jq -n --arg hostname "$detected_hostname" \
-        --arg timezone "$(ra_detect_timezone)" '{hostname:$hostname, timezone:$timezone}')
+        --arg timezone "$(ra_detect_timezone)" --arg ntp "$(ra_detect_ntp)" \
+        '{hostname:$hostname, timezone:$timezone, ntp:$ntp}')
     virtual=false
     ra_is_virtual_machine && virtual=true
     package_manager=$(ra_package_manager)
@@ -219,6 +222,13 @@ Alpine mirror:     $(ra_state_get .mirrors.alpine)
 Arch mirrors:
 $(jq -r '.mirrors.arch[] | "  - " + .' "$RA_STATE_FILE")
 EOF
+    if jq -e '.payload.ssh_host_keys' "$RA_STATE_FILE" >/dev/null; then
+        local stage
+        for stage in recovery arch; do
+            printf '%s SSH key: ' "$stage"
+            ra_known_host "$stage" | ssh-keygen -lf -
+        done
+    fi
     if [[ $mode == online ]]; then
         ra_warn "ONLINE AFTER WIPE: the locked packages still require network access"
     fi
@@ -321,6 +331,8 @@ guided_run() {
     state=$(jq -r '.state // empty' "$RA_STATE_FILE")
     case $state in
         preparing)
+            ra_ensure_host_dependencies || ra_die "missing build prerequisites"
+            ra_preflight_builder
             reconcile_pending_schedule
             build_preparation
             review_and_arm
@@ -339,6 +351,15 @@ guided_run() {
 
 main() {
     local command
+    if [[ $# == 3 && $1 == status && $2 == --known-hosts ]]; then
+        ra_require_root
+        ra_acquire_lock
+        ra_state_exists && [[ $(ra_state_get .state) =~ ^(prepared|scheduled)$ ]] ||
+            ra_die "SSH host keys are available after preparation"
+        ra_revalidate_prepared_fingerprint
+        ra_known_host "$3" || ra_die "no prepared SSH host key for that stage"
+        return
+    fi
     (($# <= 1)) || { usage >&2; return 2; }
     if (($# == 0)); then
         ra_require_root

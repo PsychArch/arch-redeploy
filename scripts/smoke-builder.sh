@@ -41,7 +41,7 @@ mkdir -p "$RA_STATE_DIR"
 chmod 0700 "$RA_STATE_DIR"
 jq -n '
   {
-    protocol:"2",
+    protocol:"2", install_id:"11111111-2222-3333-4444-555555555555",disk:{size:21474836480},
     state:"preparing",
     host:{virtual:true},
     boot:{mode:"bios"},
@@ -56,6 +56,17 @@ jq -n '
   }
 ' | ra_atomic_json "$RA_STATE_FILE"
 
+if [[ ${RA_SMOKE_FULL:-0} == 1 ]]; then
+    # shellcheck source=lib/boot.sh
+    source "$PROJECT_ROOT/lib/boot.sh"
+    ra_build_isolated </dev/null
+    ra_verify_artifacts
+    jq -e '.state == "prepared" and .payload.mode == "offline"' "$RA_STATE_FILE"
+    ra_remove_unmounted_tree "$SMOKE_ROOT"
+    echo "full offline builder smoke test passed"
+    exit
+fi
+
 work="$SMOKE_ROOT/work"
 mkdir -p "$work"
 cleanup() {
@@ -69,13 +80,9 @@ trap cleanup EXIT
 
 packages_json=$(ra_target_packages_json)
 ra_build_alpine_root "$work"
+ra_prepare_host_keys "$work/alpine"
 ra_write_package_lock "$work/alpine" "$packages_json"
 test -s "$work/alpine/etc/arch-redeploy/packages.lock"
 pacman-key --gpgdir "$work/alpine/etc/pacman.d/gnupg" --list-keys >/dev/null
 
-if [[ ${RA_SMOKE_FULL:-0} == 1 ]]; then
-    ra_build_arch_payload "$work" "$work/alpine" "$packages_json" "$work/rootfs.tar.zst"
-    zstd -q -t "$work/rootfs.tar.zst"
-fi
-
-printf 'builder smoke test passed (%s)\n' "$([[ ${RA_SMOKE_FULL:-0} == 1 ]] && echo full || echo bootstrap)"
+echo "bootstrap builder smoke test passed"

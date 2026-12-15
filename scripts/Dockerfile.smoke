@@ -11,6 +11,7 @@ RUN apk add --no-cache \
     grep \
     gzip \
     jq \
+    openssh-keygen \
     pacman \
     sed \
     tar \

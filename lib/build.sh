@@ -18,28 +18,28 @@ ra_print_host_dependency_command() {
     local manager=$1
     case "$manager" in
         pacman)
-            echo "  pacman -Syu --needed curl jq util-linux cpio gzip zstd gnupg tar iproute2 grub efibootmgr"
+            echo "  pacman -Syu --needed openssh curl jq util-linux cpio gzip zstd gnupg tar iproute2 grub efibootmgr"
             ;;
         apt-get)
-            echo "  apt-get update && apt-get install curl jq util-linux cpio gzip zstd gpg tar iproute2 grub-common grub-efi-amd64-bin efibootmgr"
+            echo "  apt-get update && apt-get install openssh-client curl jq util-linux cpio gzip zstd gpg tar iproute2 grub-common grub-efi-amd64-bin efibootmgr"
             ;;
         dnf)
-            echo "  dnf install curl jq util-linux cpio gzip zstd gnupg2 tar iproute grub2-tools-extra grub2-efi-x64-modules efibootmgr"
+            echo "  dnf install openssh-clients curl jq util-linux cpio gzip zstd gnupg2 tar iproute grub2-tools-extra grub2-efi-x64-modules efibootmgr"
             ;;
         yum)
-            echo "  yum install curl jq util-linux cpio gzip zstd gnupg2 tar iproute grub2-tools-extra grub2-efi-x64-modules efibootmgr"
+            echo "  yum install openssh-clients curl jq util-linux cpio gzip zstd gnupg2 tar iproute grub2-tools-extra grub2-efi-x64-modules efibootmgr"
             ;;
         zypper)
-            echo "  zypper install curl jq util-linux cpio gzip zstd gpg2 tar iproute2 grub2 grub2-x86_64-efi efibootmgr"
+            echo "  zypper install openssh curl jq util-linux cpio gzip zstd gpg2 tar iproute2 grub2 grub2-x86_64-efi efibootmgr"
             ;;
         apk)
-            echo "  apk add bash coreutils curl jq util-linux util-linux-misc cpio gzip zstd gnupg tar iproute2 grub grub-efi efibootmgr"
+            echo "  apk add openssh bash coreutils curl jq util-linux util-linux-misc cpio gzip zstd gnupg tar iproute2 grub grub-efi efibootmgr"
             ;;
     esac
 }
 
 ra_ensure_host_dependencies() {
-    local -a required=(curl jq lsblk sfdisk findmnt cpio gzip zstd gpg tar ip flock sha256sum numfmt du unshare realpath mount umount mountpoint chroot)
+    local -a required=(curl jq lsblk sfdisk findmnt cpio gzip zstd gpg tar ip flock sha256sum numfmt du unshare realpath mount umount mountpoint chroot ssh-keygen df install)
     local -a missing=()
     local command_name manager mode
     for command_name in "${required[@]}"; do
@@ -67,6 +67,26 @@ ra_ensure_host_dependencies() {
     echo "Install preparation dependencies yourself, then rerun arch-redeploy."
     ra_print_host_dependency_command "$manager"
     return 1
+}
+
+ra_preflight_builder() {
+    local file space memory
+    for file in scripts/source-rollback.sh assets/alpine-release-key.asc \
+        installer/{init,install.sh,control.sh,target.sh,finalize.sh,health.sh,udhcpc.script} \
+        lib/{common,disk,boot,build,detect,mirrors,stages}.sh; do
+        [[ -f $RA_PROJECT_ROOT/$file && -s $RA_PROJECT_ROOT/$file && -r $RA_PROJECT_ROOT/$file ]] ||
+            ra_die "incomplete checkout: missing or unreadable $file"
+    done
+    ra_private_mounts true || ra_die "cannot create a private builder mount namespace"
+    tar --xattrs --acls --numeric-owner --one-file-system --version >/dev/null ||
+        ra_die "tar must support ACLs, extended attributes and --one-file-system"
+    install -d -m 0700 "$RA_STATE_DIR"
+    ra_require_unmounted "$RA_STATE_DIR" || ra_die "cannot safely stage installer artifacts"
+    space=$(df -PB1 "$RA_STATE_DIR" | awk 'NR == 2 {print $4}')
+    memory=$(awk '/MemTotal:/ {printf "%.0f", $2 * 1024}' /proc/meminfo)
+    ra_info "available staging space: $(ra_human_bytes "$space"); RAM: $(ra_human_bytes "$memory")"
+    ((space >= 4294967296)) || ra_warn "offline builds require 4 GiB of staging space"
+    ((memory >= 1073741824)) || ra_warn "offline boot may need more RAM; exact fit is checked after packaging"
 }
 
 ra_download() {
@@ -372,10 +392,13 @@ ra_write_package_lock() {
 }
 
 ra_preflight_locked_transaction() {
-    local lock=$1 mirrors_json=$2 name version suffix mirror successes
+    local lock=$1 mirrors_json=$2 name version suffix mirror successes index=0 total
     [[ -s $lock ]] || return 1
     ra_online_mirror_count_valid "$mirrors_json" || return 1
+    total=$(wc -l <"$lock")
     while IFS=$'\t' read -r name version suffix; do
+        ((index += 1))
+        ra_info "checking package $index/$total: $name $version"
         [[ $name =~ ^[a-zA-Z0-9@._+-]+$ && -n $version ]] || return 1
         [[ $suffix != /* && $suffix != *..* && $suffix == *.pkg.tar.* ]] || return 1
         successes=0
@@ -444,15 +467,41 @@ ra_build_alpine_root() {
     printf '%s' "$kernel_package" >"$root/etc/arch-redeploy-kernel-package"
 }
 
+ra_prepare_host_keys() {
+    local root=$1 recovery="$1/etc/ssh/ssh_host_ed25519_key" arch="$1/etc/arch-redeploy/arch_ed25519"
+    install -d -m 0700 "$root/etc/arch-redeploy"
+    mkdir -p "$root/etc/ssh"
+    ssh-keygen -q -t ed25519 -N '' -C recovery -f "$recovery"
+    ssh-keygen -q -t ed25519 -N '' -C arch -f "$arch"
+    # shellcheck disable=SC2016
+    ra_state_update '.payload.ssh_host_keys = {recovery:$recovery, arch:$arch}' \
+        --arg recovery "$(cat "$recovery.pub")" --arg arch "$(cat "$arch.pub")"
+}
+
+ra_known_host() {
+    local stage=$1 host port key
+    host=$(ra_state_get .identity.hostname) || return 1
+    case $stage in
+        recovery) port=$(ra_state_get .admin.port) || return 1 ;;
+        arch) port=22 ;;
+        *) return 1 ;;
+    esac
+    key=$(ra_state_get ".payload.ssh_host_keys.$stage") || return 1
+    [[ $key == "ssh-ed25519 "* ]] || return 1
+    if [[ $port != 22 ]]; then host="[$host]:$port"; fi
+    printf '%s %s\n' "$host" "$key"
+}
+
 ra_configure_arch_build_root() {
-    local root=$1
+    local root=$1 key=$2
     # shellcheck source=installer/target.sh
     source "$RA_PROJECT_ROOT/installer/target.sh"
     if ! target_mount_pseudo "$root"; then
         target_unmount_pseudo "$root"
         return 1
     fi
-    if ! target_configure "$root" "$RA_STATE_FILE" ||
+    if ! target_install_host_key "$root" "$key" ||
+        ! target_configure "$root" "$RA_STATE_FILE" ||
         ! target_chroot "$root" mkinitcpio -P; then
         target_unmount_pseudo "$root"
         return 1
@@ -470,8 +519,8 @@ ra_build_arch_payload() (
     mount --bind "$arch_root" "$alpine_root/target" || return 1
     ra_info "building and validating the complete Arch root payload"
     # mkinitcpio's autodetect hook needs the chroot root to be a mountpoint.
-    if ! ra_builder_chroot "$alpine_root" pacstrap /target "${packages[@]}" ||
-        ! ra_configure_arch_build_root "$alpine_root/target"; then
+    if ! ra_builder_chroot "$alpine_root" pacstrap -c /target "${packages[@]}" ||
+        ! ra_configure_arch_build_root "$alpine_root/target" "$alpine_root/etc/arch-redeploy/arch_ed25519"; then
         umount "$alpine_root/target" || true
         return 1
     fi
@@ -495,6 +544,8 @@ ra_install_installer_sources() {
         "$root/usr/local/lib/arch-redeploy/install.sh"
     install -Dm0755 "$RA_PROJECT_ROOT/installer/target.sh" \
         "$root/usr/local/lib/arch-redeploy/target.sh"
+    install -Dm0755 "$RA_PROJECT_ROOT/installer/health.sh" \
+        "$root/usr/local/lib/arch-redeploy/health.sh"
     install -Dm0755 "$RA_PROJECT_ROOT/installer/finalize.sh" \
         "$root/usr/local/lib/arch-redeploy/finalize.sh"
     install -Dm0755 "$RA_PROJECT_ROOT/installer/control.sh" \
@@ -522,7 +573,7 @@ ra_pack_initramfs() {
     ra_unmount_builder_root "$root"
     ra_require_unmounted "$root" || ra_die "unsafe installer image"
     rm -rf "$root/usr/share/doc" "$root/usr/share/info" "$root/usr/share/man"
-    rm -rf "$root/var/cache/apk"/* "$root/tmp"/* "$root/var/log"/*
+    rm -rf "$root/var/cache/pacman/pkg"/* "$root/var/cache/apk"/* "$root/tmp"/* "$root/var/log"/*
     (
         cd "$root"
         find . -xdev -path './boot/*' -prune -o -print0 | cpio --null --quiet -o -H newc | gzip -1 >"$output"
@@ -622,6 +673,32 @@ ra_disarm_build_cleanup() {
     RA_BUILD_CLEANUP_WORK=
 }
 
+ra_offline_retry() {
+    local work=$1 answer
+    while true; do
+        printf 'Offline build failed. [r]etry, [i]nspect, [o]nline fallback, [s]top (default): ' >&2
+        read -r answer || ra_die "offline build interrupted"
+        case $answer in
+            r|retry) return 0 ;;
+            i|inspect)
+                ra_info "workspace: $work (inspect from another terminal)"
+                df -h "$work" >&2
+                ;;
+            o|online) return 1 ;;
+            *) ra_die "offline build stopped; rerun arch-redeploy to resume" ;;
+        esac
+    done
+}
+
+ra_accept_online() {
+    local lock=$1
+    ra_warn "online mode needs package downloads after disk erasure"
+    ra_confirm "Check mirrors and prepare online-after-wipe mode?" || ra_die "preparation cancelled"
+    ra_require_online_fallback "$lock"
+    ra_state_update 'del(.payload.rootfs_sha256, .payload.rootfs_bytes, .payload.rootfs_unpacked_bytes) |
+        .payload.mode = "online"'
+}
+
 ra_build_installer() {
     local work artifacts alpine_root packages_json payload_archive initramfs memory_bytes payload_mode=online
     local rootfs_sha='' rootfs_bytes=0
@@ -644,27 +721,39 @@ ra_build_installer() {
 
     ra_arm_build_cleanup "$work"
     ra_build_alpine_root "$work"
+    ra_prepare_host_keys "$alpine_root"
     ra_write_package_lock "$alpine_root" "$packages_json"
 
     free_bytes=$(df -PB1 "$RA_STATE_DIR" | awk 'NR == 2 {print $4}')
     if ((free_bytes >= 4294967296)); then
-        if ra_build_arch_payload "$work" "$alpine_root" "$packages_json" "$payload_archive"; then
-            payload_mode=offline
-            # shellcheck disable=SC2016
-            ra_state_update '.payload.mode = "offline" | .payload.rootfs_sha256 = $sha |
-                .payload.rootfs_bytes = $bytes | .payload.rootfs_unpacked_bytes = $unpacked' \
-                --arg sha "$(ra_sha256 "$payload_archive")" --argjson bytes "$(ra_bytes "$payload_archive")" \
-                --argjson unpacked "$(cat "$payload_archive.unpacked-bytes")"
-        else
-            ra_warn "the complete offline Arch payload could not be built"
-        fi
+        while true; do
+            if ra_build_arch_payload "$work" "$alpine_root" "$packages_json" "$payload_archive"; then
+                payload_mode=offline
+                # shellcheck disable=SC2016
+                ra_state_update '.payload.mode = "offline" | .payload.rootfs_sha256 = $sha |
+                    .payload.rootfs_bytes = $bytes | .payload.rootfs_unpacked_bytes = $unpacked' \
+                    --arg sha "$(ra_sha256 "$payload_archive")" --argjson bytes "$(ra_bytes "$payload_archive")" \
+                    --argjson unpacked "$(cat "$payload_archive.unpacked-bytes")"
+                break
+            fi
+            # Never switch modes or retry with an attached or partial target.
+            ra_unmount_builder_root "$alpine_root/target"
+            if mountpoint -q "$alpine_root/target"; then umount -R "$alpine_root/target"; fi
+            ra_require_unmounted "$alpine_root/target" || ra_die "target mounts remain"
+            if [[ -d $work/arch-root ]]; then
+                ra_require_unmounted "$work/arch-root" || ra_die "Arch mounts remain"
+            fi
+            ra_offline_retry "$work" || break
+            ra_remove_unmounted_tree "$work/arch-root"
+            rm -f "$payload_archive" "$payload_archive.unpacked-bytes"
+        done
     else
         ra_warn "less than 4 GiB staging space is available; skipping the offline-root build"
     fi
 
     if [[ $payload_mode == offline ]]; then
         ra_pack_initramfs "$alpine_root" "$initramfs"
-        memory_bytes=$(awk '/MemTotal:/ {print $2 * 1024}' /proc/meminfo)
+        memory_bytes=$(awk '/MemTotal:/ {printf "%.0f", $2 * 1024}' /proc/meminfo)
         required_bytes=$(ra_boot_memory_required "$(ra_bytes "$initramfs")" \
             "$(ra_bytes "$initramfs.kernel")" "$(ra_bytes "$payload_archive")")
         if ((memory_bytes < required_bytes)) ||
@@ -675,21 +764,11 @@ ra_build_installer() {
             if ! ra_boot_capacity_fits "$initramfs.kernel" "$initramfs" "$payload_archive"; then
                 ra_warn "offline payload needs $(ra_human_bytes "$(ra_boot_capacity_required "$initramfs.kernel" "$initramfs" "$payload_archive")") free on the boot filesystem"
             fi
-            ra_require_online_fallback "$alpine_root/etc/arch-redeploy/packages.lock"
-            if ra_confirm "Use the explicitly riskier mirror-locked online mode?"; then
-                payload_mode=online
-                ra_state_update 'del(.payload.rootfs_sha256, .payload.rootfs_bytes, .payload.rootfs_unpacked_bytes) |
-                    .payload.mode = "online"'
-                ra_pack_initramfs "$alpine_root" "$initramfs"
-            else
-                ra_die "preparation cancelled because the offline payload does not fit in RAM"
-            fi
+            payload_mode=online
         fi
-    else
-        ra_require_online_fallback "$alpine_root/etc/arch-redeploy/packages.lock"
-        ra_warn "using mirror-locked online mode; package downloads will continue after disk erasure"
-        ra_confirm "Accept online-after-wipe mode?" || ra_die "preparation cancelled"
-        ra_state_update '.payload.mode = "online"'
+    fi
+    if [[ $payload_mode == online ]]; then
+        ra_accept_online "$alpine_root/etc/arch-redeploy/packages.lock"
         ra_pack_initramfs "$alpine_root" "$initramfs"
     fi
 
@@ -698,7 +777,7 @@ ra_build_installer() {
             ra_die "online mode requires at least two prevalidated Arch mirrors"
     fi
 
-    memory_bytes=$(awk '/MemTotal:/ {print $2 * 1024}' /proc/meminfo)
+    memory_bytes=$(awk '/MemTotal:/ {printf "%.0f", $2 * 1024}' /proc/meminfo)
     if [[ $payload_mode == offline ]]; then
         required_bytes=$(ra_boot_memory_required "$(ra_bytes "$initramfs")" \
             "$(ra_bytes "$initramfs.kernel")" "$(ra_bytes "$payload_archive")")

@@ -83,6 +83,8 @@ ra_source_return_hook_kind() {
 }
 
 ra_preflight_source_return_hook() {
+    [[ -s $RA_PROJECT_ROOT/scripts/source-rollback.sh ]] ||
+        ra_die "missing scripts/source-rollback.sh"
     ra_source_return_hook_kind >/dev/null ||
         ra_die "source rollback requires a running systemd or OpenRC init system"
 }
@@ -857,6 +859,7 @@ ra_schedule_boot() {
     [[ $(jq -r '.schedule.kind // "none"' "$RA_STATE_FILE") == none ]] ||
         ra_die "an incomplete schedule record exists; run cancel before retrying"
     mode=$(ra_state_get .boot.mode)
+    ra_preflight_source_return_hook
     ra_stage_boot_files
     if ! ra_install_source_return_hook; then
         ra_remove_source_return_hook
